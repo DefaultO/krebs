@@ -13,3 +13,6 @@
 [submodule "mods/powerclasses"]
 	path = mods/powerclasses
 	url = ../krebs-powerclasses.git
+[submodule "mods/anti-eval"]
+	path = mods/anti-eval
+	url = ../krebs-anti-eval.git
