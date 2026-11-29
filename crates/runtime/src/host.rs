@@ -21,6 +21,7 @@
 
 use crate::cpu::RunMeter;
 use crate::doc_reuse::DocCache;
+use crate::ext::CodegenHook;
 use crate::marshal::{self, failed};
 use crate::natives::{self, with_run, RunCtx, RunGuard, VmFlags};
 use crate::natives_world::WorldAccess;
@@ -28,6 +29,8 @@ use crate::watchdog;
 use util::json::Json;
 use crate::{Bundle, Runtime};
 use engine::runner::{ResetReason, RunInput, RunOutput, RunStatus};
+use engine::world::UserIdx;
+use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
@@ -456,14 +459,20 @@ enum Player {
 /// One job on this thread: VM (created or reset as needed) → `__tick` → output captured → microtasks
 /// drained → system isolate `__store` → RunOutput (§2.3, §4.2).
 pub(crate) fn run(rt: &Runtime, world: &dyn WorldAccess, input: RunInput) -> RunOutput {
+    run_in(rt, world, input, &rt.vms, None)
+}
+
+/// `run` on a VM of `vms` (the players' own, or the shadow VMs of ext.rs), a mod's `codegen` hook deciding the run's
+/// eval and Function sources.
+pub(crate) fn run_in(rt: &Runtime, world: &dyn WorldAccess, input: RunInput, vms: &Mutex<HashMap<UserIdx, Vm>>, codegen: Option<CodegenHook<'static>>) -> RunOutput {
     let user = input.user;
-    let mut vm = rt.vms.lock().unwrap_or_else(|e| e.into_inner()).remove(&user);
+    let mut vm = vms.lock().unwrap_or_else(|e| e.into_inner()).remove(&user);
     if vm.as_ref().is_some_and(|v| v.code_version.is_some_and(|c| c != input.code.version)) {
         vm = None; // code changed: global reset
         rt.resets.fetch_add(1, Relaxed);
     }
     let meter = rt.cfg.meter;
-    let ctx = RunCtx::new(
+    let mut ctx = RunCtx::new(
         world,
         user,
         input.visible.clone(),
@@ -472,6 +481,7 @@ pub(crate) fn run(rt: &Runtime, world: &dyn WorldAccess, input: RunInput) -> Run
         RunMeter::start(meter, vm.as_ref().map_or(0.0, |v| v.cpu_ms)),
         meter.deadline_clock(),
     );
+    ctx.codegen = codegen;
     let guard = RunGuard::enter(ctx);
     let mut vm = match vm {
         Some(v) => {
@@ -613,7 +623,7 @@ pub(crate) fn run(rt: &Runtime, world: &dyn WorldAccess, input: RunInput) -> Run
     // The JS side keeps the Memory string it last saw; only a saved, unchanged Memory is known to match.
     let kept = matches!(out.status, RunStatus::Done | RunStatus::PartialError) && out.memory.is_none();
     vm.memory_version = kept.then_some(memory_version);
-    rt.vms.lock().unwrap_or_else(|e| e.into_inner()).insert(user, vm);
+    vms.lock().unwrap_or_else(|e| e.into_inner()).insert(user, vm);
     out
 }
 

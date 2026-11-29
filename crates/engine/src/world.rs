@@ -1163,6 +1163,39 @@ impl World {
         w
     }
 
+    /// A world of its own that starts as this one: every snapshot is shared until either side replaces it, ids go on
+    /// from the same counter, and this tick's queued intents stay behind. For a mod that keeps a world beside the real
+    /// one (mods/anti-eval).
+    pub fn fork(&self) -> World {
+        let mut w = World {
+            time: self.time,
+            seed: self.seed,
+            clock: self.clock,
+            compat: self.compat.clone(),
+            config: self.config.clone(),
+            meta: self.meta.clone(),
+            terrain: self.terrain.clone(),
+            access: self.access.clone(),
+            rooms: self.rooms.clone(),
+            users: self.users.clone(),
+            user_ids: self.user_ids.clone(),
+            usernames: self.usernames.clone(),
+            market: self.market.clone(),
+            env: self.env.clone(),
+            active: ActiveSet::default(),
+            manual_intents: Vec::new(),
+            global_intents: Vec::new(),
+            index: WorldIndex::default(),
+            ids: self.ids.clone(),
+            next_seq: self.next_seq,
+            mods: self.mods.clone(),
+            view_rooms: Default::default(),
+        };
+        self.active.list().iter().for_each(|&r| w.active.insert(r));
+        w.reindex();
+        w
+    }
+
     /// Rebuilds `user_ids`, `usernames` (`usernameLower`) and `index` from rooms and users.
     pub fn reindex(&mut self) {
         self.user_ids = Arc::new(self.users.iter().enumerate().map(|(i, u)| (u.id, i as UserIdx)).collect());

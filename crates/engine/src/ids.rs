@@ -7,6 +7,7 @@ use crate::doc::Id;
 use crate::policy::{self, Profile};
 use std::collections::HashSet;
 
+#[derive(Clone)]
 pub struct IdGen {
     counter: u64,
     len: u8,

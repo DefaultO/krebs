@@ -16,6 +16,7 @@ pub mod sched;
 pub mod server_isolate;
 mod store;
 pub mod watchdog;
+pub mod ext;
 
 /// Where the run phase spends its time, summed over the runner threads (ns), for `chitin bench`.
 pub mod timing {
@@ -170,6 +171,8 @@ pub struct Runtime {
     cfg: RuntimeConfig,
     snapshots: host::Snapshots,
     vms: Mutex<HashMap<UserIdx, host::Vm>>,
+    /// `ext::Vms::Shadow`: a second VM per player, for mods.
+    shadow_vms: Mutex<HashMap<UserIdx, host::Vm>>,
     /// One system isolate per worker thread, taken for a `__store` and put back.
     sys: Mutex<HashMap<std::thread::ThreadId, host::SysVm>>,
     /// store.rs ports the shipped host/system.js and common/system.js; a bundle with others runs them.
@@ -212,6 +215,7 @@ impl Runtime {
             cfg,
             snapshots,
             vms: Mutex::new(HashMap::new()),
+            shadow_vms: Mutex::new(HashMap::new()),
             sys: Mutex::new(HashMap::new()),
             native_store,
             custom_intent_types,
@@ -232,6 +236,18 @@ impl Runtime {
         host::run(self, w, input)
     }
 
+    /// What a run hook gets (ext.rs), for running prepared inputs outside the run phase (tests).
+    pub fn runner<'a>(&'a self, w: &'a dyn WorldAccess) -> ext::Runner<'a> {
+        ext::Runner::new(self, w)
+    }
+
+    pub(crate) fn vm_map(&self, vms: ext::Vms) -> &Mutex<HashMap<UserIdx, host::Vm>> {
+        match vms {
+            ext::Vms::Players => &self.vms,
+            ext::Vms::Shadow => &self.shadow_vms,
+        }
+    }
+
     /// Governor + idle eviction.
     // ponytail: idle eviction only; the heap budget policy is governor.rs (WP19).
     pub fn after_phase(&self, _w: &World) {
@@ -243,6 +259,12 @@ impl Runtime {
         };
         self.resets.fetch_add(evicted.len() as u64, Relaxed);
         evicted.into_iter().for_each(host::dispose);
+        let shadows: Vec<host::Vm> = {
+            let mut vms = self.shadow_vms.lock().unwrap_or_else(|e| e.into_inner());
+            let old: Vec<UserIdx> = vms.iter().filter(|(_, v)| v.last_used.elapsed() >= idle).map(|(&u, _)| u).collect();
+            old.into_iter().filter_map(|u| vms.remove(&u)).collect()
+        };
+        shadows.into_iter().for_each(host::dispose);
     }
 
     /// Every VM (a world reset: users are not the same any more).
@@ -253,6 +275,8 @@ impl Runtime {
         }
         self.resets.fetch_add(all.len() as u64, Relaxed);
         all.into_iter().for_each(host::dispose);
+        let shadows: Vec<host::Vm> = self.shadow_vms.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, v)| v).collect();
+        shadows.into_iter().for_each(host::dispose);
     }
 
     pub fn reset_user(&self, user: UserIdx, reason: &str) {

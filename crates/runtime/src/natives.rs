@@ -216,6 +216,8 @@ pub(crate) struct RunCtx {
     pub rejections: Vec<(v8::Global<v8::Promise>, v8::Global<v8::Value>)>,
     /// The run's room blobs, as `__tick`'s `blobs` numbers them (the `blob` native).
     pub blobs: Vec<Option<engine::world::RoomBlob>>,
+    /// A mod's say over this run's eval and Function sources (ext.rs).
+    pub codegen: Option<crate::ext::CodegenHook<'static>>,
 }
 
 impl RunCtx {
@@ -238,6 +240,7 @@ impl RunCtx {
             flags: std::ptr::null(),
             rejections: Vec::new(),
             blobs: Vec::new(),
+            codegen: None,
         }
     }
 
@@ -578,10 +581,25 @@ pub(crate) fn js_str(scope: &mut v8::PinScope, s: v8::Local<v8::String>) -> util
 
 /// ENV-CODEGEN (isolated-vm `CodeGenCallback`): with string codegen disabled on the context, `eval` and
 /// `Function` ask here; sources longer than memory limit / 8 are refused (V8's EvalError), the rest pass.
-pub(crate) fn on_codegen<'s>(_scope: &mut v8::PinScope<'s, '_>, source: v8::Local<'s, v8::Value>, _code_like: bool) -> v8::ModifyCodeGenerationFromStringsResult<'s> {
+/// A mod's `CodegenHook` for the run (ext.rs) then decides the sources that passed.
+pub(crate) fn on_codegen<'s>(scope: &mut v8::PinScope<'s, '_>, source: v8::Local<'s, v8::Value>, _code_like: bool) -> v8::ModifyCodeGenerationFromStringsResult<'s> {
+    use crate::ext::CodegenVerdict;
+    let allow = v8::ModifyCodeGenerationFromStringsResult { codegen_allowed: true, modified_source: None };
+    let deny = v8::ModifyCodeGenerationFromStringsResult { codegen_allowed: false, modified_source: None };
     let limit = with_run(|c| c.codegen_limit).unwrap_or(usize::MAX);
-    let too_long = v8::Local::<v8::String>::try_from(source).is_ok_and(|s| s.length() > limit);
-    v8::ModifyCodeGenerationFromStringsResult { codegen_allowed: !too_long, modified_source: None }
+    let Ok(text) = v8::Local::<v8::String>::try_from(source) else { return allow };
+    if text.length() > limit {
+        return deny;
+    }
+    // Taken out for the call, so the hook never runs with the run context borrowed.
+    let Some(mut hook) = with_run(|c| c.codegen.take()).flatten() else { return allow };
+    let verdict = hook(&text.to_rust_string_lossy(scope));
+    with_run(|c| c.codegen = Some(hook));
+    match verdict {
+        CodegenVerdict::Allow => allow,
+        CodegenVerdict::Deny => deny,
+        CodegenVerdict::Replace(src) => v8::ModifyCodeGenerationFromStringsResult { codegen_allowed: true, modified_source: v8::String::new(scope, src) },
+    }
 }
 
 /// Near-heap-limit callback (ivm NearHeapLimitCallback, environment.cc:221-235). V8 also calls it in

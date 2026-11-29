@@ -20,7 +20,10 @@ pub(crate) fn run_phase(rt: &Runtime, pool: &util::pool::Pool, w: &World, jobs: 
             let t = std::time::Instant::now();
             let input = engine::runner::build_input(w, &jobs[i]);
             crate::timing::add(0, t);
-            let out = crate::host::run(rt, w, input);
+            let out = match crate::ext::run_hook() {
+                Some(hook) => hook(&rt.runner(w), w, &jobs[i], input),
+                None => crate::host::run(rt, w, input),
+            };
             crate::timing::add_run(jobs[i].user, t);
             *outs[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
         }
