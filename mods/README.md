@@ -12,6 +12,7 @@ Each mod is a repository of its own, added here as a git submodule, and the core
 | `mods/matchrun` | krebs-matchrun, on [GitHub](https://github.com/DefaultO/krebs-matchrun) and [Gitea](https://gitea.defaul.to/DefaultO/krebs-matchrun) | Runs inside a match's own server. `mods/bare` needs it. |
 | `mods/matchrules` | krebs-matchrules, on [GitHub](https://github.com/DefaultO/krebs-matchrules) and [Gitea](https://gitea.defaul.to/DefaultO/krebs-matchrules) | Match rules and stats. Nothing enables it yet. |
 | `mods/example` | krebs-example, on [GitHub](https://github.com/DefaultO/krebs-example) and [Gitea](https://gitea.defaul.to/DefaultO/krebs-example) | Shows every kind of registration. Copy it to start a mod. |
+| `mods/season12` | krebs-season12, on [Gitea](https://gitea.defaul.to/DefaultO/krebs-season12) | Screeps Season 12: terminal nodes and their network as engine 4.4.0 has them, the season's market rules, and placeholders for NPC traders, commodity points and Raider Nests. Nothing enables it. |
 | `mods/powerclasses` | krebs-powerclasses, on [GitHub](https://github.com/DefaultO/krebs-powerclasses) and [Gitea](https://gitea.defaul.to/DefaultO/krebs-powerclasses) | The Commander and the Executor, the power creep classes Screeps planned besides the Operator. Nothing enables it. |
 
 A clone without submodules leaves empty folders here, which is fine: the workspace does not list `mods/*`, and the

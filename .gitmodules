@@ -16,3 +16,6 @@
 [submodule "mods/anti-eval"]
 	path = mods/anti-eval
 	url = ../krebs-anti-eval.git
+[submodule "mods/season12"]
+	path = mods/season12
+	url = ../krebs-season12.git
