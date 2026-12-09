@@ -1,10 +1,33 @@
 # Security
 
-What you take on when you run a Krebs server, and what a player takes on by joining one. It is written for hosts. The last
-section is for whoever maintains the V8 library.
+What you take on when you run a Krebs server, and what a player takes on by joining one. It is written for hosts.
+[Reporting a vulnerability](#reporting-a-vulnerability) says where to send a security report. The last section is for
+whoever maintains the V8 library.
 
 The short version: uploaded bots are code from other people, running on your PC, and only V8 stands between them and your
 files. Run a server for people you trust, and do not run a public one.
+
+## Reporting a vulnerability
+
+Report a vulnerability in Krebs, or in a mod published with it, privately by email to gitea@defaul.to, not in a public
+issue or pull request. That covers anything that lets a bot, a player or anyone who can reach a server do more than this
+page says they can, for example:
+
+- getting out of a bot's VM, or past its limits on CPU, memory or output;
+- reading or changing another player's code, Memory, segments or account;
+- signing in as someone else;
+- crashing or freezing a server from outside it.
+
+The known limits below are not new findings, but a way to use one that goes further than this page says is.
+
+Say which version of Krebs and which mods were on, and how to reproduce it. A bot or a request that shows it is best.
+
+You get a first reply within 7 days. Fixes go into the next release, and only the latest release gets them. The release
+notes name you if you want them to: say so in the report.
+
+A bug in V8 itself goes to Chromium's
+[security bug tracker](https://www.chromium.org/Home/chromium-security/reporting-security-bugs/), as V8 is theirs. Send it
+here as well, so Krebs can move to a fixed V8 sooner.
 
 ## What a bot can reach
 
