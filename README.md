@@ -144,8 +144,9 @@ repository of its own, added as a git submodule. See [mods/README.md](mods/READM
 Leave out `--recursive` for the plain core alone, a Screeps private server for the stock client. `mods/` then holds empty
 folders, and `git submodule update --init` fetches the mods later.
 
-The submodule URLs are relative, so a clone gets its mods from the site it came from, and a fork needs its own copies of the
-mod repositories. Or point it at the originals, for each mod you want:
+The submodule URLs are absolute, so a fork gets its mods without copies of the mod repositories. Each points at the site
+that holds the commit this repository links: anti-eval and season12 at gitea.defaul.to, the others at github.com/DefaultO.
+To fetch a mod from elsewhere, change its URL in your clone before the update:
 
 ```
 git config submodule.mods/bare.url https://github.com/DefaultO/krebs-bare.git

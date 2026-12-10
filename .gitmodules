@@ -1,21 +1,21 @@
 [submodule "mods/bare"]
 	path = mods/bare
-	url = ../krebs-bare.git
+	url = https://github.com/DefaultO/krebs-bare.git
 [submodule "mods/matchrun"]
 	path = mods/matchrun
-	url = ../krebs-matchrun.git
+	url = https://github.com/DefaultO/krebs-matchrun.git
 [submodule "mods/matchrules"]
 	path = mods/matchrules
-	url = ../krebs-matchrules.git
+	url = https://github.com/DefaultO/krebs-matchrules.git
 [submodule "mods/example"]
 	path = mods/example
-	url = ../krebs-example.git
+	url = https://github.com/DefaultO/krebs-example.git
 [submodule "mods/powerclasses"]
 	path = mods/powerclasses
-	url = ../krebs-powerclasses.git
+	url = https://github.com/DefaultO/krebs-powerclasses.git
 [submodule "mods/anti-eval"]
 	path = mods/anti-eval
-	url = ../krebs-anti-eval.git
+	url = https://gitea.defaul.to/DefaultO/krebs-anti-eval.git
 [submodule "mods/season12"]
 	path = mods/season12
-	url = ../krebs-season12.git
+	url = https://gitea.defaul.to/DefaultO/krebs-season12.git
