@@ -474,7 +474,6 @@
           "getPositionAt",
           "createFlag",
           "createConstructionSite",
-          "getEndNodes",
           "findExitTo",
           "getTerrain"
          ]

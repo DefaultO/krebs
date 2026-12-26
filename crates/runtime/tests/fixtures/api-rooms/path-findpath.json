@@ -1433,7 +1433,9 @@
         {
          "$arr": []
         },
-        "TypeError"
+        {
+         "$arr": []
+        }
        ]
       }
      ],
@@ -2105,11 +2107,11 @@
     "console": {
      "$arr": [
       {
-       "message": "`avoid` option cannot be used when `PathFinder.use()` is enabled. Use `costCallback` instead.",
+       "message": "`avoid` option is not supported. Use `costCallback` instead.",
        "escape": true
       },
       {
-       "message": "`ignore` option cannot be used when `PathFinder.use()` is enabled. Use `costCallback` instead.",
+       "message": "`ignore` option is not supported. Use `costCallback` instead.",
        "escape": true
       }
      ]

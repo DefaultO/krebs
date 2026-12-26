@@ -83,15 +83,24 @@ pub fn damage(object: &O, target: &O, damage: f64, attack_type: u32, scope: &mut
         put(&target_log, atom!("attacked"), xy_of(object))?;
     }
 
-    let user = object.get(atom!("user"));
-    if !eq_str(&user, "2") && !eq_str(&user, "3") {
+    let (user, t_user) = (object.get(atom!("user")), target.get(atom!("user")));
+    let npc = |u: &V| eq_str(u, "2") || eq_str(u, "3");
+    let is_pvp = truthy(&user) && truthy(&t_user) && !loose_eq(&user, &t_user) && !npc(&user) && !npc(&t_user);
+    if !npc(&user) {
         if truthy(&target.get(atom!("notifyWhenAttacked"))) {
             let controller = scope.room_controller.clone();
             utils::send_attacking_notification(target, controller.as_ref(), scope);
         }
-        let t_user = target.get(atom!("user"));
-        if truthy(&user) && truthy(&t_user) && !loose_eq(&user, &t_user) && !eq_str(&t_user, "2") && !eq_str(&t_user, "3") {
+        if is_pvp {
             scope.room_info.set(atom!("lastPvpTime"), game_time.clone());
+        }
+    }
+
+    // Nominal damage, before TOUGH and the same tick's healing.
+    if is_pvp {
+        scope.stats_inc(atom!("pvpDamage"), &user, damage);
+        if truthy(&V::Num(attack_back_power)) {
+            scope.stats_inc(atom!("pvpDamage"), &t_user, attack_back_power);
         }
     }
 

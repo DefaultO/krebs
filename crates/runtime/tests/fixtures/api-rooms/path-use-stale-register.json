@@ -469,7 +469,7 @@
     "console": {
      "$arr": [
       {
-       "message": "`PathFinder.use` is considered deprecated and will be removed soon.",
+       "message": "`PathFinder.use` is deprecated and has no effect. The legacy pathfinder has been removed.",
        "escape": true
       }
      ]

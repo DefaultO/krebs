@@ -451,7 +451,7 @@ pub(crate) fn run(s: &mut Scope) {
         }
         let price = n(&order.get(atom!("price")));
         let deal_cost = amount * price;
-        if truthy(&buyer.get(atom!("user"))) && (!truthy(&buyer.get(atom!("money"))) || lt(&buyer.get(atom!("money")), &V::Num(deal_cost))) {
+        if !truthy(&buyer.get(atom!("money"))) || lt(&buyer.get(atom!("money")), &V::Num(deal_cost)) {
             continue;
         }
         let (sid, bid, oid) = (to_js_string(&seller.get(atom!("_id"))), to_js_string(&buyer.get(atom!("_id"))), to_js_string(&order.get(atom!("_id"))));
@@ -480,8 +480,6 @@ pub(crate) fn run(s: &mut Scope) {
         if let Some(k) = rk {
             s.bulk_users.inc(Target::Id(&bid), &[atom!("resources"), k], amount);
         }
-        // `buyer.money -= dealCost` after the live `$inc`: vanilla's in-memory balance drops twice
-        buyer.set(atom!("money"), V::Num(n(&buyer.get(atom!("money"))) - deal_cost));
         let entry = money_entry(s, &V::Str(bid.clone()), "market.buy", n(&buyer.get(atom!("money"))) / 1000.0, -deal_cost / 1000.0, market);
         s.bulk_users_money.insert(&entry, None);
         let bulk = orders_bulk(s, &order);

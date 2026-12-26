@@ -1,12 +1,10 @@
 {
  "name": "legacy-findpath",
  "tags": [
-  "game/rooms.js:16",
-  "game/rooms.js:32",
-  "game/rooms.js:130",
-  "game/rooms.js:873",
-  "game/rooms.js:1099",
-  "game/rooms.js:1447"
+  "game/path-finder.js:67",
+  "game/rooms.js:863",
+  "game/rooms.js:1396",
+  "game/rooms.js:1429"
  ],
  "world": {
   "user": "u1",
@@ -410,7 +408,7 @@
     ],
     [
      "endNodes",
-     "() => {\n            const r = Game.rooms.W1N1, out = [];\n            out.push(r.getEndNodes(FIND_SOURCES), r.getEndNodes(FIND_SOURCES, {filter: s => s.energy}), r.getEndNodes([new RoomPosition(1, 1, 'W1N1')]),\n                r.getEndNodes([new RoomPosition(1, 1, 'W1N1')]), r.getEndNodes('str'));\n            try { r.getEndNodes(); } catch (e) { out.push(e.message); }\n            out.push(r.findPath(new RoomPosition(25, 25, 'W1N1'), 105), r.findPath(new RoomPosition(25, 25, 'W1N1'), 3), r.findPath(new RoomPosition(25, 25, 'W1N1'), 1));\n            return out;\n        }"
+     "() => {\n            const r = Game.rooms.W1N1, out = [typeof r.getEndNodes];\n            for (const key of [105, 3, 1]) { try { out.push(r.findPath(new RoomPosition(25, 25, 'W1N1'), key)); } catch (e) { out.push(e.message); } }\n            return out;\n        }"
     ]
    ],
    "expect": {
@@ -426,18 +424,18 @@
         {
          "$arr": [
           {
-           "x": 25,
+           "x": 26,
            "y": 26,
-           "dx": 0,
+           "dx": 1,
            "dy": 1,
-           "direction": 5
+           "direction": 4
           },
           {
            "x": 26,
            "y": 27,
-           "dx": 1,
+           "dx": 0,
            "dy": 1,
-           "direction": 4
+           "direction": 5
           },
           {
            "x": 27,
@@ -471,7 +469,7 @@
          ]
         },
         false,
-        "2526544443",
+        "2626454443",
         {
          "$arr": [
           {
@@ -487,7 +485,183 @@
          "$arr": []
         },
         {
-         "$arr": []
+         "$arr": [
+          {
+           "x": 24,
+           "y": 24,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 23,
+           "y": 23,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 22,
+           "y": 22,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 22,
+           "y": 21,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 21,
+           "y": 20,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 21,
+           "y": 19,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 20,
+           "y": 18,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 19,
+           "y": 17,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 19,
+           "y": 16,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 18,
+           "y": 15,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 18,
+           "y": 14,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 18,
+           "y": 13,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 19,
+           "y": 12,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
+          },
+          {
+           "x": 19,
+           "y": 11,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 19,
+           "y": 10,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 19,
+           "y": 9,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 19,
+           "y": 8,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 20,
+           "y": 7,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
+          },
+          {
+           "x": 21,
+           "y": 6,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
+          },
+          {
+           "x": 22,
+           "y": 5,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
+          },
+          {
+           "x": 22,
+           "y": 4,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 22,
+           "y": 3,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 23,
+           "y": 2,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
+          },
+          {
+           "x": 23,
+           "y": 1,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 23,
+           "y": 0,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          }
+         ]
         },
         {
          "$arr": [
@@ -599,21 +773,21 @@
         {
          "$arr": [
           {
-           "x": 25,
+           "x": 26,
            "y": 26,
-           "dx": 0,
+           "dx": 1,
            "dy": 1,
-           "direction": 5
+           "direction": 4
           },
           {
-           "x": 25,
+           "x": 26,
            "y": 27,
            "dx": 0,
            "dy": 1,
            "direction": 5
           },
           {
-           "x": 25,
+           "x": 26,
            "y": 28,
            "dx": 0,
            "dy": 1,
@@ -622,9 +796,9 @@
           {
            "x": 25,
            "y": 29,
-           "dx": 0,
+           "dx": -1,
            "dy": 1,
-           "direction": 5
+           "direction": 6
           }
          ]
         }
@@ -639,28 +813,28 @@
          "$arr": [
           {
            "x": 26,
-           "y": 26,
+           "y": 25,
            "dx": 1,
-           "dy": 1,
-           "direction": 4
+           "dy": 0,
+           "direction": 3
           },
           {
            "x": 27,
-           "y": 26,
+           "y": 25,
            "dx": 1,
            "dy": 0,
            "direction": 3
           },
           {
            "x": 28,
-           "y": 26,
+           "y": 24,
            "dx": 1,
-           "dy": 0,
-           "direction": 3
+           "dy": -1,
+           "direction": 2
           },
           {
            "x": 29,
-           "y": 26,
+           "y": 24,
            "dx": 1,
            "dy": 0,
            "direction": 3
@@ -669,50 +843,53 @@
            "x": 30,
            "y": 25,
            "dx": 1,
+           "dy": 1,
+           "direction": 4
+          }
+         ]
+        },
+        {
+         "$": "undefined"
+        },
+        {
+         "$": "undefined"
+        },
+        {
+         "$arr": [
+          {
+           "x": 26,
+           "y": 25,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 27,
+           "y": 25,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 28,
+           "y": 24,
+           "dx": 1,
            "dy": -1,
            "direction": 2
-          }
-         ]
-        },
-        {
-         "$arr": [
-          {
-           "$pos": [
-            26,
-            25,
-            "W1N1"
-           ],
-           "packed": 2122193433
           },
           {
-           "$pos": [
-            26,
-            24,
-            "W1N1"
-           ],
-           "packed": 2122193432
+           "x": 29,
+           "y": 24,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
           },
           {
-           "$obj": "Creep",
-           "id": "cr1",
-           "same": true
-          }
-         ]
-        },
-        {
-         "$arr": [
-          {
-           "$obj": "Creep",
-           "id": "cr2",
-           "same": true
-          },
-          {
-           "$pos": [
-            27,
-            25,
-            "W1N1"
-           ],
-           "packed": 2122193689
+           "x": 30,
+           "y": 25,
+           "dx": 1,
+           "dy": 1,
+           "direction": 4
           }
          ]
         },
@@ -720,28 +897,28 @@
          "$arr": [
           {
            "x": 26,
-           "y": 26,
+           "y": 25,
            "dx": 1,
-           "dy": 1,
-           "direction": 4
+           "dy": 0,
+           "direction": 3
           },
           {
            "x": 27,
-           "y": 26,
+           "y": 25,
            "dx": 1,
            "dy": 0,
            "direction": 3
           },
           {
            "x": 28,
-           "y": 26,
+           "y": 24,
            "dx": 1,
-           "dy": 0,
-           "direction": 3
+           "dy": -1,
+           "direction": 2
           },
           {
            "x": 29,
-           "y": 26,
+           "y": 24,
            "dx": 1,
            "dy": 0,
            "direction": 3
@@ -750,16 +927,167 @@
            "x": 30,
            "y": 25,
            "dx": 1,
-           "dy": -1,
-           "direction": 2
+           "dy": 1,
+           "direction": 4
           }
          ]
         },
-        "option `avoid` is not an array",
-        "option `ignore` is not an array",
-        "Invalid position 5, check your `opts` property",
-        "Invalid position null, check your `opts` property",
-        "Invalid position null, check your `opts` property"
+        {
+         "$arr": [
+          {
+           "x": 26,
+           "y": 25,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 27,
+           "y": 25,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 28,
+           "y": 24,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
+          },
+          {
+           "x": 29,
+           "y": 24,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 30,
+           "y": 25,
+           "dx": 1,
+           "dy": 1,
+           "direction": 4
+          }
+         ]
+        },
+        {
+         "$arr": [
+          {
+           "x": 26,
+           "y": 25,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 27,
+           "y": 25,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 28,
+           "y": 24,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
+          },
+          {
+           "x": 29,
+           "y": 24,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 30,
+           "y": 25,
+           "dx": 1,
+           "dy": 1,
+           "direction": 4
+          }
+         ]
+        },
+        {
+         "$arr": [
+          {
+           "x": 26,
+           "y": 25,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 27,
+           "y": 25,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 28,
+           "y": 24,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
+          },
+          {
+           "x": 29,
+           "y": 24,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 30,
+           "y": 25,
+           "dx": 1,
+           "dy": 1,
+           "direction": 4
+          }
+         ]
+        },
+        {
+         "$arr": [
+          {
+           "x": 26,
+           "y": 25,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 27,
+           "y": 25,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 28,
+           "y": 24,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
+          },
+          {
+           "x": 29,
+           "y": 24,
+           "dx": 1,
+           "dy": 0,
+           "direction": 3
+          },
+          {
+           "x": 30,
+           "y": 25,
+           "dx": 1,
+           "dy": 1,
+           "direction": 4
+          }
+         ]
+        }
        ]
       }
      ],
@@ -770,18 +1098,18 @@
         {
          "$arr": [
           {
-           "x": 25,
+           "x": 26,
            "y": 26,
-           "dx": 0,
+           "dx": 1,
            "dy": 1,
-           "direction": 5
+           "direction": 4
           },
           {
            "x": 26,
            "y": 27,
-           "dx": 1,
+           "dx": 0,
            "dy": 1,
-           "direction": 4
+           "direction": 5
           },
           {
            "x": 27,
@@ -816,201 +1144,21 @@
         {
          "$arr": [
           {
-           "x": 25,
+           "x": 24,
            "y": 24,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 25,
-           "y": 23,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 24,
-           "y": 22,
-           "dx": -1,
-           "dy": -1,
-           "direction": 8
-          },
-          {
-           "x": 24,
-           "y": 21,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 24,
-           "y": 20,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 24,
-           "y": 19,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 18,
            "dx": -1,
            "dy": -1,
            "direction": 8
           },
           {
            "x": 23,
-           "y": 17,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 16,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 15,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 14,
-           "dx": -1,
-           "dy": -1,
-           "direction": 8
-          },
-          {
-           "x": 22,
-           "y": 13,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 12,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 11,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 10,
-           "dx": 1,
-           "dy": -1,
-           "direction": 2
-          },
-          {
-           "x": 23,
-           "y": 9,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 8,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 7,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 6,
-           "dx": -1,
-           "dy": -1,
-           "direction": 8
-          },
-          {
-           "x": 22,
-           "y": 5,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 4,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 3,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 2,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 1,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 0,
-           "dx": 1,
-           "dy": -1,
-           "direction": 2
-          }
-         ]
-        },
-        "2625333344333323333333223223",
-        {
-         "$arr": [
-          {
-           "x": 25,
-           "y": 24,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 24,
            "y": 23,
            "dx": -1,
            "dy": -1,
            "direction": 8
           },
           {
-           "x": 23,
+           "x": 22,
            "y": 22,
            "dx": -1,
            "dy": -1,
@@ -1019,9 +1167,9 @@
           {
            "x": 22,
            "y": 21,
-           "dx": -1,
+           "dx": 0,
            "dy": -1,
-           "direction": 8
+           "direction": 1
           },
           {
            "x": 21,
@@ -1031,277 +1179,271 @@
            "direction": 8
           },
           {
+           "x": 21,
+           "y": 19,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
            "x": 20,
-           "y": 20,
+           "y": 18,
            "dx": -1,
-           "dy": 0,
-           "direction": 7
+           "dy": -1,
+           "direction": 8
           },
           {
            "x": 19,
-           "y": 19,
+           "y": 17,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 19,
+           "y": 16,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 18,
+           "y": 15,
            "dx": -1,
            "dy": -1,
            "direction": 8
           },
           {
            "x": 18,
-           "y": 18,
-           "dx": -1,
-           "dy": -1,
-           "direction": 8
-          },
-          {
-           "x": 17,
-           "y": 17,
-           "dx": -1,
-           "dy": -1,
-           "direction": 8
-          },
-          {
-           "x": 16,
-           "y": 16,
-           "dx": -1,
-           "dy": -1,
-           "direction": 8
-          },
-          {
-           "x": 15,
-           "y": 15,
-           "dx": -1,
-           "dy": -1,
-           "direction": 8
-          },
-          {
-           "x": 14,
            "y": 14,
-           "dx": -1,
+           "dx": 0,
            "dy": -1,
-           "direction": 8
+           "direction": 1
           },
           {
-           "x": 13,
-           "y": 14,
-           "dx": -1,
-           "dy": 0,
-           "direction": 7
-          },
-          {
-           "x": 12,
+           "x": 18,
            "y": 13,
-           "dx": -1,
+           "dx": 0,
            "dy": -1,
-           "direction": 8
+           "direction": 1
           },
           {
-           "x": 11,
+           "x": 19,
            "y": 12,
-           "dx": -1,
+           "dx": 1,
            "dy": -1,
-           "direction": 8
+           "direction": 2
           },
           {
-           "x": 10,
+           "x": 19,
            "y": 11,
-           "dx": -1,
+           "dx": 0,
            "dy": -1,
-           "direction": 8
+           "direction": 1
           },
           {
-           "x": 9,
+           "x": 19,
            "y": 10,
-           "dx": -1,
+           "dx": 0,
            "dy": -1,
-           "direction": 8
+           "direction": 1
           },
           {
-           "x": 8,
-           "y": 10,
-           "dx": -1,
-           "dy": 0,
-           "direction": 7
-          },
-          {
-           "x": 7,
+           "x": 19,
            "y": 9,
-           "dx": -1,
+           "dx": 0,
            "dy": -1,
-           "direction": 8
+           "direction": 1
           },
           {
-           "x": 6,
-           "y": 9,
-           "dx": -1,
-           "dy": 0,
-           "direction": 7
-          },
-          {
-           "x": 5,
-           "y": 9,
-           "dx": -1,
-           "dy": 0,
-           "direction": 7
-          },
-          {
-           "x": 4,
+           "x": 19,
            "y": 8,
-           "dx": -1,
+           "dx": 0,
            "dy": -1,
-           "direction": 8
+           "direction": 1
           },
           {
-           "x": 3,
-           "y": 8,
-           "dx": -1,
-           "dy": 0,
-           "direction": 7
+           "x": 20,
+           "y": 7,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
           },
           {
-           "x": 2,
-           "y": 8,
-           "dx": -1,
-           "dy": 0,
-           "direction": 7
+           "x": 21,
+           "y": 6,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
           },
           {
-           "x": 1,
-           "y": 8,
-           "dx": -1,
-           "dy": 0,
-           "direction": 7
+           "x": 22,
+           "y": 5,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
           },
           {
-           "x": 0,
-           "y": 8,
-           "dx": -1,
-           "dy": 0,
-           "direction": 7
+           "x": 22,
+           "y": 4,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 22,
+           "y": 3,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 22,
+           "y": 2,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 22,
+           "y": 1,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 22,
+           "y": 0,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
           }
          ]
         },
+        "2624222232222222344334333443",
         {
          "$arr": [
           {
-           "x": 25,
-           "y": 24,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 25,
-           "y": 23,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
            "x": 24,
+           "y": 24,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 23,
+           "y": 23,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 22,
            "y": 22,
            "dx": -1,
            "dy": -1,
            "direction": 8
           },
           {
-           "x": 24,
+           "x": 22,
            "y": 21,
            "dx": 0,
            "dy": -1,
            "direction": 1
           },
           {
-           "x": 24,
+           "x": 21,
            "y": 20,
-           "dx": 0,
+           "dx": -1,
            "dy": -1,
-           "direction": 1
+           "direction": 8
           },
           {
-           "x": 24,
+           "x": 21,
            "y": 19,
            "dx": 0,
            "dy": -1,
            "direction": 1
           },
           {
-           "x": 23,
+           "x": 20,
            "y": 18,
            "dx": -1,
            "dy": -1,
            "direction": 8
           },
           {
-           "x": 23,
+           "x": 19,
            "y": 17,
-           "dx": 0,
+           "dx": -1,
            "dy": -1,
-           "direction": 1
+           "direction": 8
           },
           {
-           "x": 23,
+           "x": 19,
            "y": 16,
            "dx": 0,
            "dy": -1,
            "direction": 1
           },
           {
-           "x": 23,
+           "x": 19,
            "y": 15,
            "dx": 0,
            "dy": -1,
            "direction": 1
           },
           {
-           "x": 22,
+           "x": 20,
            "y": 14,
-           "dx": -1,
+           "dx": 1,
            "dy": -1,
-           "direction": 8
+           "direction": 2
           },
           {
-           "x": 22,
+           "x": 20,
            "y": 13,
            "dx": 0,
            "dy": -1,
            "direction": 1
           },
           {
-           "x": 22,
+           "x": 20,
            "y": 12,
            "dx": 0,
            "dy": -1,
            "direction": 1
           },
           {
-           "x": 22,
+           "x": 21,
            "y": 11,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 10,
            "dx": 1,
            "dy": -1,
            "direction": 2
           },
           {
-           "x": 23,
-           "y": 9,
+           "x": 21,
+           "y": 10,
            "dx": 0,
            "dy": -1,
            "direction": 1
           },
           {
-           "x": 23,
+           "x": 22,
+           "y": 9,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
+          },
+          {
+           "x": 22,
            "y": 8,
            "dx": 0,
            "dy": -1,
            "direction": 1
           },
           {
-           "x": 23,
+           "x": 22,
            "y": 7,
            "dx": 0,
            "dy": -1,
@@ -1310,9 +1452,9 @@
           {
            "x": 22,
            "y": 6,
-           "dx": -1,
+           "dx": 0,
            "dy": -1,
-           "direction": 8
+           "direction": 1
           },
           {
            "x": 22,
@@ -1350,11 +1492,190 @@
            "direction": 1
           },
           {
-           "x": 23,
+           "x": 22,
            "y": 0,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          }
+         ]
+        },
+        {
+         "$arr": [
+          {
+           "x": 24,
+           "y": 24,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 23,
+           "y": 23,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 22,
+           "y": 22,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 22,
+           "y": 21,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 21,
+           "y": 20,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 21,
+           "y": 19,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 20,
+           "y": 18,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 19,
+           "y": 17,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 19,
+           "y": 16,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 18,
+           "y": 15,
+           "dx": -1,
+           "dy": -1,
+           "direction": 8
+          },
+          {
+           "x": 18,
+           "y": 14,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 18,
+           "y": 13,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 19,
+           "y": 12,
            "dx": 1,
            "dy": -1,
            "direction": 2
+          },
+          {
+           "x": 19,
+           "y": 11,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 19,
+           "y": 10,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 19,
+           "y": 9,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 19,
+           "y": 8,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 20,
+           "y": 7,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
+          },
+          {
+           "x": 21,
+           "y": 6,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
+          },
+          {
+           "x": 22,
+           "y": 5,
+           "dx": 1,
+           "dy": -1,
+           "direction": 2
+          },
+          {
+           "x": 22,
+           "y": 4,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 22,
+           "y": 3,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 22,
+           "y": 2,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 22,
+           "y": 1,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
+          },
+          {
+           "x": 22,
+           "y": 0,
+           "dx": 0,
+           "dy": -1,
+           "direction": 1
           }
          ]
         }
@@ -1364,499 +1685,18 @@
      [
       "closest",
       {
-       "$arr": [
-        {
-         "$obj": "Source",
-         "id": "s2",
-         "same": true
-        },
-        {
-         "$obj": "StructureSpawn",
-         "id": "sp1",
-         "same": true
-        },
-        {
-         "$pos": [
-          23,
-          0,
-          "W1N1"
-         ],
-         "packed": 2122192640
-        },
-        {
-         "$obj": "Source",
-         "id": "s1",
-         "same": true
-        },
-        {
-         "$obj": "Source",
-         "id": "s2",
-         "same": true
-        },
-        {
-         "$obj": "Source",
-         "id": "s1",
-         "same": true
-        },
-        {
-         "$pos": [
-          20,
-          22,
-          "W1N1"
-         ],
-         "packed": 2122191894
-        },
-        {
-         "$obj": "Source",
-         "id": "s2",
-         "same": true
-        },
-        {
-         "$obj": "Creep",
-         "id": "cr1",
-         "same": true
-        },
-        null,
-        null,
-        null
-       ]
+       "$throw": "Error",
+       "message": "Invalid room name"
       }
      ],
      [
       "endNodes",
       {
        "$arr": [
-        {
-         "key": 105,
-         "objects": {
-          "$arr": [
-           {
-            "$obj": "Source",
-            "id": "s1",
-            "same": true
-           },
-           {
-            "$obj": "Source",
-            "id": "s2",
-            "same": true
-           }
-          ]
-         }
-        },
-        {
-         "key": 8,
-         "objects": {
-          "$arr": [
-           {
-            "$obj": "Source",
-            "id": "s1",
-            "same": true
-           }
-          ]
-         }
-        },
-        {
-         "key": 12,
-         "objects": {
-          "$arr": [
-           {
-            "$pos": [
-             1,
-             1,
-             "W1N1"
-            ],
-            "packed": 2122187009
-           }
-          ]
-         }
-        },
-        {
-         "key": 12,
-         "objects": {
-          "$ref": 6
-         }
-        },
-        {
-         "key": 0,
-         "objects": "str"
-        },
-        "Find type cannot be undefined",
-        {
-         "$arr": [
-          {
-           "x": 24,
-           "y": 25,
-           "dx": -1,
-           "dy": 0,
-           "direction": 7
-          },
-          {
-           "x": 23,
-           "y": 24,
-           "dx": -1,
-           "dy": -1,
-           "direction": 8
-          },
-          {
-           "x": 22,
-           "y": 24,
-           "dx": -1,
-           "dy": 0,
-           "direction": 7
-          }
-         ]
-        },
-        {
-         "$arr": [
-          {
-           "x": 26,
-           "y": 25,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 27,
-           "y": 25,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 28,
-           "y": 25,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 29,
-           "y": 25,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 30,
-           "y": 26,
-           "dx": 1,
-           "dy": 1,
-           "direction": 4
-          },
-          {
-           "x": 31,
-           "y": 27,
-           "dx": 1,
-           "dy": 1,
-           "direction": 4
-          },
-          {
-           "x": 32,
-           "y": 27,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 33,
-           "y": 27,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 34,
-           "y": 27,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 35,
-           "y": 27,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 36,
-           "y": 26,
-           "dx": 1,
-           "dy": -1,
-           "direction": 2
-          },
-          {
-           "x": 37,
-           "y": 26,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 38,
-           "y": 26,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 39,
-           "y": 26,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 40,
-           "y": 26,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 41,
-           "y": 26,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 42,
-           "y": 26,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 43,
-           "y": 26,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 44,
-           "y": 25,
-           "dx": 1,
-           "dy": -1,
-           "direction": 2
-          },
-          {
-           "x": 45,
-           "y": 24,
-           "dx": 1,
-           "dy": -1,
-           "direction": 2
-          },
-          {
-           "x": 46,
-           "y": 24,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          },
-          {
-           "x": 47,
-           "y": 23,
-           "dx": 1,
-           "dy": -1,
-           "direction": 2
-          },
-          {
-           "x": 48,
-           "y": 22,
-           "dx": 1,
-           "dy": -1,
-           "direction": 2
-          },
-          {
-           "x": 49,
-           "y": 22,
-           "dx": 1,
-           "dy": 0,
-           "direction": 3
-          }
-         ]
-        },
-        {
-         "$arr": [
-          {
-           "x": 25,
-           "y": 24,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 25,
-           "y": 23,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 24,
-           "y": 22,
-           "dx": -1,
-           "dy": -1,
-           "direction": 8
-          },
-          {
-           "x": 24,
-           "y": 21,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 24,
-           "y": 20,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 24,
-           "y": 19,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 18,
-           "dx": -1,
-           "dy": -1,
-           "direction": 8
-          },
-          {
-           "x": 23,
-           "y": 17,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 16,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 15,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 14,
-           "dx": -1,
-           "dy": -1,
-           "direction": 8
-          },
-          {
-           "x": 22,
-           "y": 13,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 12,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 11,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 10,
-           "dx": 1,
-           "dy": -1,
-           "direction": 2
-          },
-          {
-           "x": 23,
-           "y": 9,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 8,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 23,
-           "y": 7,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 6,
-           "dx": -1,
-           "dy": -1,
-           "direction": 8
-          },
-          {
-           "x": 22,
-           "y": 5,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 4,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 3,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 2,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 1,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          },
-          {
-           "x": 22,
-           "y": 0,
-           "dx": 0,
-           "dy": -1,
-           "direction": 1
-          }
-         ]
-        }
+        "undefined",
+        "Invalid room name",
+        "Invalid room name",
+        "Invalid room name"
        ]
       }
      ]
@@ -1866,7 +1706,15 @@
     "console": {
      "$arr": [
       {
-       "message": "`PathFinder.use` is considered deprecated and will be removed soon.",
+       "message": "`PathFinder.use` is deprecated and has no effect. The legacy pathfinder has been removed.",
+       "escape": true
+      },
+      {
+       "message": "`avoid` option is not supported. Use `costCallback` instead.",
+       "escape": true
+      },
+      {
+       "message": "`ignore` option is not supported. Use `costCallback` instead.",
        "escape": true
       }
      ]

@@ -1,4 +1,4 @@
-// Remaining object kinds in find/look, the default cost matrix (getPathfindingGrid2) per option set, safe mode,
+// Remaining object kinds in find/look, the default cost matrix (getPathfindingGrid) per option set, safe mode,
 // PathFinder.use across ticks (stale register), custom object prototypes with find/look constants
 // (spec 03 FIND-*, LOOK-*, ROOM-DEFAULT-COSTMATRIX, PF-USE, MOD-CUSTOM-PROTO; spec 09 PF-API-USE).
 'use strict';

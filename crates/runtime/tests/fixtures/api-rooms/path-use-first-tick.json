@@ -395,18 +395,18 @@
       {
        "$arr": [
         {
-         "x": 25,
+         "x": 26,
          "y": 26,
-         "dx": 0,
+         "dx": 1,
          "dy": 1,
-         "direction": 5
+         "direction": 4
         },
         {
          "x": 26,
          "y": 27,
-         "dx": 1,
+         "dx": 0,
          "dy": 1,
-         "direction": 4
+         "direction": 5
         },
         {
          "x": 27,
@@ -445,7 +445,7 @@
     "console": {
      "$arr": [
       {
-       "message": "`PathFinder.use` is considered deprecated and will be removed soon.",
+       "message": "`PathFinder.use` is deprecated and has no effect. The legacy pathfinder has been removed.",
        "escape": true
       }
      ]

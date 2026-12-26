@@ -13,8 +13,13 @@ function hasPathFinder() {
     return typeof PathFinder !== 'undefined' && !!PathFinder;
 }
 
-// vanilla: path-finder.js:8
-exports.make = function(runtimeData, intents, register, globals) {
+// vanilla: path-finder.js:8 - the functions below are made once and read the register of the tick from here
+let register, globals;
+
+exports.make = function(_runtimeData, _intents, _register, _globals) {
+
+    register = _register;
+    globals = _globals;
 
     driver.pathFinder.make(globals);
 
@@ -82,9 +87,8 @@ exports.make = function(runtimeData, intents, register, globals) {
             enumerable: true,
             value: register.wrapFn(function (isActive) {
                 if (!isActive) {
-                    register.deprecated('`PathFinder.use` is considered deprecated and will be removed soon.');
+                    register.deprecated('`PathFinder.use` is deprecated and has no effect. The legacy pathfinder has been removed.');
                 }
-                register._useNewPathFinder = !!isActive;
             })
         }
     });

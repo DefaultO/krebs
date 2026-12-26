@@ -1,12 +1,11 @@
-// PathFinder.use(false): the legacy @screeps/pathfinding paths of rooms.js (grid build, avoid/ignore position-set
-// cache, path cache, Dijkstra end nodes, findClosestByPath algorithm choice) (spec 03 ROOM-FINDPATH-LEGACY,
-// POS-FINDCLOSESTBYPATH-LEGACY, ROOM-GETENDNODES).
+// PathFinder.use(false): the old pathfinder behind it is gone since 4.4.1 (9ba66985), so every path here is PathFinder's,
+// and what only the old one knew (`avoid`, `ignore`, `heuristicWeight`, `algorithm`, `getEndNodes`) has no effect.
 'use strict';
 const { base } = require('../world');
 
 module.exports = [{
     name: 'legacy-findpath',
-    tags: ['game/rooms.js:16', 'game/rooms.js:32', 'game/rooms.js:130', 'game/rooms.js:873', 'game/rooms.js:1099', 'game/rooms.js:1447'],
+    tags: ['game/path-finder.js:67', 'game/rooms.js:863', 'game/rooms.js:1396', 'game/rooms.js:1429'],
     world: base(),
     ticks: [{ probes: [
         ['use', () => { PathFinder.use(false); return 1; }],
@@ -42,11 +41,8 @@ module.exports = [{
                 p.findClosestByPath([{x: 25, y: 26}]), p.findClosestByPath(FIND_NUKES), p.findClosestByPath(FIND_EXIT, {algorithm: 'other'})];
         }],
         ['endNodes', () => {
-            const r = Game.rooms.W1N1, out = [];
-            out.push(r.getEndNodes(FIND_SOURCES), r.getEndNodes(FIND_SOURCES, {filter: s => s.energy}), r.getEndNodes([new RoomPosition(1, 1, 'W1N1')]),
-                r.getEndNodes([new RoomPosition(1, 1, 'W1N1')]), r.getEndNodes('str'));
-            try { r.getEndNodes(); } catch (e) { out.push(e.message); }
-            out.push(r.findPath(new RoomPosition(25, 25, 'W1N1'), 105), r.findPath(new RoomPosition(25, 25, 'W1N1'), 3), r.findPath(new RoomPosition(25, 25, 'W1N1'), 1));
+            const r = Game.rooms.W1N1, out = [typeof r.getEndNodes];
+            for (const key of [105, 3, 1]) { try { out.push(r.findPath(new RoomPosition(25, 25, 'W1N1'), key)); } catch (e) { out.push(e.message); } }
             return out;
         }],
     ] }],
