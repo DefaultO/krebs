@@ -18,7 +18,7 @@ What the official engine changed after 4.3.2:
 | 31f724b6 (4.4.1) | The last item of a stronghold's loot is counted with its own density | yes |
 | 9ba66985, 3a047ef1 (4.4.1) | The old pathfinder behind `PathFinder.use(false)` is removed, and with it `Room.getEndNodes` and the options `avoid` and `ignore` | yes |
 | 59800a1c (4.4.0) | Terminal nodes | In `mods/season12`, whose worlds have them. Its other change, that a tower repairs only what has a `CONSTRUCTION_COST`, is in the core |
-| 95993afe, 25f70e2c (4.4.0) | Terminal range no longer wraps around the edges of the world | no: `mods/season12` makes up for the wrapped range at the end of a tick, so the two have to change together |
+| 95993afe, 25f70e2c (4.4.0) | Terminal range no longer wraps around the edges of the world, and the `continuous` parameter of `Game.map.getRoomLinearDistance` is deprecated | yes |
 | 1d64f510 (4.4.0) | `Structure.destroy` refuses what has no `CONSTRUCTION_COST`, and the walls around a new player's room | yes |
 | 96b80d4f (4.4.0) | `Creep.repair` refuses what has no `CONSTRUCTION_COST` | yes |
 | 9296d595 (4.4.0) | A power creep killed by a nuke leaves no tombstone | yes |

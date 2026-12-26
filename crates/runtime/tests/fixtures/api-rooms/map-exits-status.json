@@ -765,6 +765,10 @@
       {
        "message": "Method `Game.map.getTerrainAt` is deprecated and will be removed. Please use a faster method `Game.map.getRoomTerrain` instead.",
        "escape": true
+      },
+      {
+       "message": "Parameter `continuous` of `Game.map.getRoomLinearDistance` is deprecated and will be removed. No game mechanic uses the wrapped distance; terminal transfer costs use the distance without it.",
+       "escape": true
       }
      ]
     },

@@ -38,7 +38,7 @@ pub fn run(object: &O, intent: &V, scope: &mut RoomScope) -> Result<(), Crash> {
         return Ok(());
     }
 
-    let range = calc_rooms_distance(scope, &to_js_string(&object.get(atom!("room"))), &target_room, true);
+    let range = calc_rooms_distance(scope, &to_js_string(&object.get(atom!("room"))), &target_room, false);
     let mut cost = calc_terminal_energy_cost(to_number(&amount), range);
 
     if let Some(effect) = find_power_effect(object, C::PWR_OPERATE_TERMINAL) {

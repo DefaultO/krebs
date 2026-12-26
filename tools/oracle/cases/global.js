@@ -71,6 +71,30 @@ const add = (s) => cases.push(s.build());
   add(s);
 }
 {
+  // 8 rooms apart, or 4 around the edges of this world of 12. The fee is the one for 8 (1000 H: 235, not 125), which the
+  // second terminal cannot pay.
+  const s = globalScenario('terminal send: the range does not wrap around the edges of the world', { tags: ['global-intents/market.js:31'] });
+  for (const r of ['W1N1', 'W9N1', 'W1N3', 'W9N3']) s.addRoom(r);
+  s.terminal(20, 20, { room: 'W1N1', store: { energy: 10000, H: 1000 }, send: { targetRoomName: 'W9N1', resourceType: 'H', amount: 1000 } });
+  s.terminal(20, 20, { room: 'W9N1', user: 'u2', store: { energy: 0 } });
+  s.terminal(20, 20, { room: 'W9N3', store: { energy: 200, H: 1000 }, send: { targetRoomName: 'W1N3', resourceType: 'H', amount: 1000 } });
+  s.terminal(20, 20, { room: 'W1N3', user: 'u2', store: { energy: 0 } });
+  add(s);
+}
+{
+  // The order has room for one deal and a rest: W7N1 (6 rooms) comes before W9N1 (8 rooms, or 4 around the edges).
+  const s = globalScenario('deal: the nearest first, by the range that does not wrap', { tags: ['global-intents/market.js:289'] });
+  for (const r of ['W1N1', 'W9N1', 'W7N1']) s.addRoom(r);
+  s.user('u1', { money: 5000000 });
+  s.terminal(20, 20, { room: 'W1N1', store: { energy: 5000 } });
+  s.terminal(20, 20, { room: 'W9N1', user: 'u2', store: { energy: 5000, H: 800 } });
+  s.terminal(20, 20, { room: 'W7N1', user: 'u3', store: { energy: 5000, H: 800 } });
+  const order = s.addOrder({ user: 'u1', type: 'buy', resourceType: 'H', price: 1000, totalAmount: 1000, roomName: 'W1N1' });
+  s.globalIntents('u2', { deal: [{ orderId: order, amount: 800, targetRoomName: 'W9N1' }] });
+  s.globalIntents('u3', { deal: [{ orderId: order, amount: 800, targetRoomName: 'W7N1' }] });
+  add(s);
+}
+{
   const s = globalScenario('cancelOrder, changeOrderPrice and an empty order removed', { tags: ['global-intents/market.js:251', 'global-intents/market.js:497'] });
   s.addRoom('W1N1');
   s.user('u1', { money: 2000000 });

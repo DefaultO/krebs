@@ -423,6 +423,7 @@ add('structure-rows', ['game/structures.js:89', 'game/structures.js:108', 'game/
         "G('linkN1').transferEnergy(G('linkN2'))",                  // room without a controller
         "G('psBob5').processPower()", "G('nukeBob').launchNuke(new RoomPosition(25, 25, 'W1N1'))", "G('facBob5').produce('utrium_bar')",
         "G('term5').send('energy', 9990, 'W3N1')",                  // energy amount + cost above the store
+        "G('term5').send('energy', 8500, 'E2N1')",                  // so for 8 rooms, not for the 4 around the edges of the world
     ]), { rooms: ALL_ROOMS.concat(['W6N1']) }, (o) => {
         rcl8(o);
         byId(o, 'labUH').store = { energy: 100, UH: 10 };   // patched, not added: an 11th W5N1 lab would be inactive

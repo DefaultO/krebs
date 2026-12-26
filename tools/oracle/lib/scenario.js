@@ -384,7 +384,9 @@ function randomRecorded(seed, i) {
 function randomGlobal(seed, i) {
   const g = prng((seed * 104729 + i) >>> 0);
   const pick = (a) => a[g.int(a.length)];
-  const s = globalScenario(`global fuzz ${seed}/${i}`, { time: 100 + g.int(100000), worldSeed: `0x${(seed + 1).toString(16)}` });
+  // Every other world is only as wide as calcWorldSize makes it for these rooms, 7: W1N1 and W5N5, 4 rooms apart, are 3
+  // apart around its edges, which no price may count.
+  const s = globalScenario(`global fuzz ${seed}/${i}`, { time: 100 + g.int(100000), worldSeed: `0x${(seed + 1).toString(16)}`, worldSize: i % 2 ? 7 : 12 });
   const rooms = ['W1N1', 'W2N1', 'W1N2', 'W5N5'].map((r) => s.addRoom(r, g.chance(0.1) ? { status: 'out of borders' } : {}));
   const users = ['u1', 'u2', 'u3'];
   users.forEach((u) => s.user(u, { money: g.int(5) * 1000000 }));

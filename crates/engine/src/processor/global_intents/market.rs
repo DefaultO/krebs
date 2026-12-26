@@ -91,7 +91,7 @@ fn execute_transfer(s: &mut Scope, from: &O, to: &O, rt: &V, amount: V, fee_t: &
         return false;
     }
 
-    let range = calc_rooms_distance(&to_js_string(&g(&fv, atom!("room"))), &to_js_string(&g(&tv, atom!("room"))), true, s.world_size);
+    let range = calc_rooms_distance(&to_js_string(&g(&fv, atom!("room"))), &to_js_string(&g(&tv, atom!("room"))), false, s.world_size);
     let mut transfer_cost = calc_terminal_energy_cost(n(&amount), range);
     if let Some(m) = operate_terminal(&feev, s.game_time) {
         transfer_cost = (transfer_cost * m).ceil();
@@ -334,7 +334,7 @@ pub(crate) fn run(s: &mut Scope) {
     let world_size = s.world_size;
     let dist = |d: &V| {
         let room = order_of(&g(d, atom!("orderId"))).map_or(V::Undef, |o| o.get(atom!("roomName")));
-        calc_rooms_distance(&to_js_string(&g(d, atom!("targetRoomName"))), &to_js_string(&room), true, world_size)
+        calc_rooms_distance(&to_js_string(&g(d, atom!("targetRoomName"))), &to_js_string(&room), false, world_size)
     };
     let mut keyed_deals: Vec<(f64, V)> = terminal_deals.into_iter().map(|d| (dist(&d), d)).collect();
     keyed_deals.sort_by(|a, b| (a.0 - b.0).partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal));
