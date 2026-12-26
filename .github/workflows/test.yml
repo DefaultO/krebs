@@ -86,7 +86,9 @@ jobs:
           echo "RUSTY_V8_ARCHIVE_SHA256=$RUSTY_V8_ARCHIVE_SHA256" >> "$GITHUB_ENV"
 
       - name: Test the crates that need no V8
-        run: cargo test
+        run: |
+          set -o pipefail
+          cargo test 2>&1 | tee "$RUNNER_TEMP/tests.log"
 
       # With the mods here the first build stops on purpose, so that Cargo reads the list of them again
       # (crates/modlist/build.rs), and the second takes them in. run.sh does the same.
@@ -120,4 +122,21 @@ jobs:
       - name: Test everything
         env:
           KREBS_TEST_SHARED_MACHINE: 1
-        run: cargo test --workspace --release -j 4 --no-fail-fast
+        run: |
+          set -o pipefail
+          cargo test --workspace --release -j 4 --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/tests.log"
+
+      # GitHub shows a job's log only to people who are signed in, and its errors to everyone. So the tests that failed
+      # and what they said are made one.
+      - name: Say which tests failed
+        if: failure()
+        run: |
+          log="$RUNNER_TEMP/tests.log"
+          [ -f "$log" ] || exit 0
+          said="$(awk '
+              / panicked at / { more = 4 }
+              more > 0 && (/^note: / || /^$/) { more = 0 }
+              more > 0 { print; more--; next }
+              /^test .* FAILED$/ || /^ +`-p / { print }
+          ' "$log" | cut -c1-300 | head -n 60 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+          [ -z "$said" ] || echo "::error title=Tests that failed::$said"
