@@ -698,6 +698,86 @@ function randomStronghold(seed, i) {
   return s.build();
 }
 
+// A siege of a level 4 or 5 stronghold (fuzz mode "fort", for engine 4.4.3's targeting.js): up to six towers with
+// effects, defenders with their real boosted bodies, groups of boosted hostiles that heal, shoot, dismantle, walk and
+// now and then kill themselves, operators that disrupt towers, a room controller in safe mode or not.
+function randomFort(seed, i) {
+  const { hostileBody, defenderBody, wound } = require('../targeting');
+  const g = prng((seed * 15485863 + i) >>> 0);
+  const pick = (a) => a[g.int(a.length)];
+  const s = scenario(`fort fuzz ${seed}/${i}`, { time: (100 + g.int(100000)) * (g.chance(0.2) ? 10 : 1), worldSeed: `0x${(seed + 1).toString(16)}`,
+    terrain: { swamps: (x, y) => (x * 7 + y * 13 + i) % 9 === 0, walls: (x, y) => (x * 3 + y * 5 + i) % 37 === 0 } });
+  const level = 4 + g.int(2);
+  const [cx, cy] = [12 + g.int(26), 12 + g.int(26)];
+  const clamp = (v) => Math.max(0, Math.min(49, v));
+  const around = (x, y, r) => [clamp(x + g.int(2 * r + 1) - r), clamp(y + g.int(2 * r + 1) - r)];
+  const sid = 'sh1';
+  const names = ['fortifier', 'boostedDefender', 'boostedRanger', 'fullBoostedMelee', 'fullBoostedRanger'];
+  const count = level === 4 ? 4 : 9;
+  const population = g.chance(0.85) ? Array.from({ length: count }, (_, k) => (k === 0 ? { body: 'fortifier', behavior: 'fortifier' } : { body: names[level === 4 ? 1 + g.int(2) : 3 + g.int(2)], behavior: 'coordinated' })) : undefined;
+  if (g.chance(0.6)) s.controller(25, 25, g.chance(0.5) ? { user: '2', level: 8, downgradeTime: s.gameTime + g.int(6000) } : { user: 'u1', level: 3, ...(g.chance(0.3) ? { safeMode: s.gameTime + g.int(200) - 50 } : {}) });
+  s.object('invaderCore', cx, cy, { user: '2', level, strongholdId: sid, templateName: `bunker${level}`, depositType: pick(['silicon', 'metal', 'biomass', 'mist']),
+    hits: 100000, hitsMax: 100000, actionLog: {}, strongholdBehavior: `bunker${level}`, decayTime: s.gameTime + 50000,
+    effects: [{ effect: 1002, power: 1002, endTime: s.gameTime + 50000, duration: 75000 }], ...(population ? { population } : {}),
+    ...(g.chance(0.2) ? { spawning: { name: `defender${g.int(count)}`, needTime: 100, spawnTime: s.gameTime + g.int(3) } } : {}) });
+  const towers = [];
+  for (let k = g.chance(0.6) ? 6 : g.int(7); k > 0; k--) {
+    const [x, y] = around(cx, cy, 3);
+    const effects = [];
+    for (const power of [C.PWR_OPERATE_TOWER, C.PWR_DISRUPT_TOWER]) if (g.chance(0.15)) effects.push({ effect: power, power, level: 1 + g.int(5), endTime: s.gameTime + g.int(200) - 20 });
+    towers.push([s.tower(x, y, { user: '2', energy: g.chance(0.8) ? 1000 - 10 * g.int(20) : g.int(30), strongholdId: sid, ...(effects.length ? { effects } : {}) }), x, y]);
+    if (g.chance(0.8)) s.rampart(x, y, { user: '2', strongholdId: sid, hits: 1 + g.int(level === 4 ? 1000000 : 2000000), hitsTarget: level === 4 ? 1000000 : 2000000 });
+  }
+  const ramparts = [];
+  for (let k = 4 + g.int(16); k > 0; k--) { const at = around(cx, cy, 4); ramparts.push([s.rampart(...at, { user: '2', strongholdId: sid, hits: 1 + g.int(1000000), hitsTarget: 1000000 }), ...at]); }
+  for (let k = g.int(5); k > 0; k--) s.road(...around(cx, cy, 3), { strongholdId: sid, hits: 1 + g.int(5000), hitsMax: 5000 });
+  if (g.chance(0.5)) s.container(...around(cx, cy, 2), { strongholdId: sid });
+  const own = new Set();
+  for (let k = 0; k < count; k++) {
+    if (g.chance(0.25)) continue;
+    const body = defenderBody(g);
+    if (g.chance(0.4)) wound(g, body, g.int(3000));
+    const carry = body.filter((p) => p.type === 'carry').length * 50;
+    const at = around(cx, cy, 3);
+    own.add(at.join());
+    s.creep(...at, { user: '2', name: `defender${k}`, body, strongholdId: sid, notifyWhenAttacked: false, store: { energy: carry ? g.int(carry + 1) : 0 }, storeCapacity: carry, hits: body.reduce((a, p) => a + p.hits, 0) });
+  }
+  const camps = Array.from({ length: 1 + g.int(3) }, () => (g.chance(0.6) ? around(cx, cy, 7) : [g.int(50), g.int(50)]));
+  const men = [];
+  for (let k = g.chance(0.05) ? 0 : 1 + g.int(9); k > 0; k--) {
+    const [x, y] = around(...pick(camps), 1);
+    const user = pick(['u1', 'u1', 'u1', 'u2']);
+    if (g.chance(0.12)) {
+      const lvl = g.int(26);
+      const powers = { [C.PWR_GENERATE_OPS]: { level: 1 } };
+      if (g.chance(0.8)) powers[C.PWR_DISRUPT_TOWER] = { level: g.int(6), ...(g.chance(0.2) ? { cooldownTime: s.gameTime + g.int(9) - 4 } : {}) };
+      const id = s.object('powerCreep', x, y, { user, name: `op${k}`, className: 'operator', level: lvl, hits: 1 + g.int(1000 * (lvl + 1)), hitsMax: 1000 * (lvl + 1), store: { ops: g.int(200) }, storeCapacity: 100 * (lvl + 1),
+        ageTime: s.gameTime + 1 + g.int(5000), powers, notifyWhenAttacked: true, actionLog: { spawned: null, attack: null, attacked: null, healed: null, power: null, say: null } });
+      if (towers.length && g.chance(0.7)) s.intent(user, id, 'usePower', { power: C.PWR_DISRUPT_TOWER, id: pick(towers)[0] });
+      men.push([id, x, y, [], user]);
+      continue;
+    }
+    const body = hostileBody(g);
+    if (g.chance(0.4)) wound(g, body, g.int(100 * body.length));
+    const carry = body.filter((p) => p.type === 'carry' && p.hits > 0).length * 50;
+    const id = s.creep(x, y, { user, body, hits: body.reduce((a, p) => a + p.hits, 0), store: carry && g.chance(0.5) ? { energy: g.int(carry + 1) } : {}, storeCapacity: carry, ageTime: s.gameTime + (g.chance(0.05) ? g.int(3) : 1 + g.int(1500)) });
+    men.push([id, x, y, body.map((p) => p.type), user]);
+  }
+  for (const [id, x, y, types, user] of men) {
+    const has = (t) => types.includes(t);
+    const by = (r) => men.filter(([, a, b]) => Math.max(Math.abs(a - x), Math.abs(b - y)) <= r);
+    if (has('heal') && g.chance(0.8)) { const [t, a, b] = pick(by(1)); s.intent(user, id, 'heal', { id: t, x: a, y: b }); }
+    const [t, a, b] = pick(ramparts);
+    if (has('work') && g.chance(0.6)) s.intent(user, id, 'dismantle', { id: t });
+    if (has('attack') && g.chance(0.6)) s.intent(user, id, 'attack', { id: t, x: a, y: b });
+    if (has('ranged_attack') && g.chance(0.7)) s.intent(user, id, ...(g.chance(0.4) ? ['rangedMassAttack', {}] : ['rangedAttack', { id: t }]));
+    if (types.length && g.chance(0.4)) s.intent(user, id, 'move', { direction: 1 + g.int(8) });
+    if (types.length && g.chance(0.03)) s.intent(user, id, 'suicide', {});
+  }
+  s.tags.push('fuzz', 'fort');
+  return s.build();
+}
+
 // A random room for power creeps (fuzz mode "pc"): operators of both players with random powers, levels,
 // cooldowns and ops, every power target type (some with effects already), and the room-side power creep
 // intents (usePower, enableRoom, renew, move, transfer, withdraw, drop, pickup, say), plus creeps hitting them.
@@ -802,4 +882,4 @@ function randomPc(seed, i) {
   return s.build();
 }
 
-module.exports = { scenario, globalScenario, cronScenario, random, randomRecorded, randomGlobal, randomNpc, randomStronghold, randomCron, randomPc, terrain, body, C, system };
+module.exports = { scenario, globalScenario, cronScenario, random, randomRecorded, randomGlobal, randomNpc, randomStronghold, randomFort, randomCron, randomPc, terrain, body, C, system };

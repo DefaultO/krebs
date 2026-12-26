@@ -14,7 +14,7 @@ pub fn run(object: &O, intent: &V, scope: &mut RoomScope) -> Result<(), Crash> {
 
     let store = object.get(atom!("store"));
     let intent_amount = get(intent, atom!("amount"))?;
-    if !truthy(&store) || lt(&get(&store, atom!("energy"))?, &intent_amount) || lt(&intent_amount, &n(0.0)) {
+    if !truthy(&store) || !ge(&get(&store, atom!("energy"))?, &intent_amount) || !ge(&intent_amount, &n(0.0)) {
         return Ok(());
     }
 

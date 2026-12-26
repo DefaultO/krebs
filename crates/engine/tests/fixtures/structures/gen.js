@@ -221,7 +221,7 @@ add('spawn tick: surrounded with a hostile, an unchosen direction is free', {
   objects: [ctrl(), spawn('s1', 25, 30, { spawning: spawning({ directions: [3, 4, 5] }) }), creep('h1', 26, 30, { user: 'u2' }), ext('e1', 26, 31), ext('e2', 25, 31), creep('bob', 25, 30, { name: 'Bob', spawning: true })],
   calls: [tick('spawns:s1')],
 });
-add('spawn tick: surrounded with a hostile, spawn stomp', {
+add('spawn tick: surrounded with a hostile (stomped before 4.4.3)', {
   terrain: terrain({ walls: [[24, 29], [25, 29], [26, 29], [24, 30], [24, 31]] }),
   objects: [ctrl(), spawn('s1', 25, 30, { spawning: spawning({ directions: [3, 4, 5] }) }), creep('h1', 26, 30, { user: 'u2' }), ext('e1', 26, 31), ext('e2', 25, 31), creep('bob', 25, 30, { name: 'Bob', spawning: true })],
   calls: [tick('spawns:s1')],

@@ -7,21 +7,14 @@ use crate::live::{Crash, O, V};
 use crate::processor::intents::_calc_spawns::support::*;
 use crate::processor::RoomScope;
 
-/// reverse-reaction.js:28-42 for one input lab: `labN`, its mineral, then the rejection test. BUG-CRASH-REVERSE-LAB:
-/// `labN.store` of a lab destroyed earlier this tick throws (private) or rejects (the null check first).
+/// reverse-reaction.js:30-46 for one input lab: `labN`, its mineral, then the rejection test. Since engine 4.4.3
+/// (c6142e43) a lab destroyed earlier this tick rejects (BUG-CRASH-REVERSE-LAB is gone).
 fn input_lab(id: &V, amount: &V, scope: &RoomScope) -> Result<Option<(O, V)>, Crash> {
-    let lab = by_key(scope, id);
-    let Some(lab) = lab else {
-        // an Object.prototype member: `.store` reads undefined, then `lab.type != 'lab'` rejects
-        if inherited(id) || scope.ctx.compat.fix("BUG-CRASH-REVERSE-LAB") {
-            return Ok(None);
-        }
-        return Err(crash_read(&V::Undef, "store"));
-    };
-    let mineral = mineral_type(&lab.get(atom!("store")));
+    let Some(lab) = by_key(scope, id) else { return Ok(None) };
     if !lab.eq_str(atom!("type"), "lab") {
         return Ok(None);
     }
+    let mineral = mineral_type(&lab.get(atom!("store")));
     if truthy(&mineral) {
         let held = add(&get(&lab.get(atom!("store")), key(&mineral))?, amount);
         if gt(&held, &get(&lab.get(atom!("storeCapacityResource")), key(&mineral))?) {

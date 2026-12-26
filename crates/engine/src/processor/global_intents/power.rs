@@ -11,7 +11,7 @@ pub mod upgrade_power_creep;
 
 use crate::atom;
 use crate::doc::Atom;
-use crate::live::{to_js_string, to_number, O, V};
+use crate::live::{to_js_string, to_number, truthy, O, V};
 use crate::processor::global::Scope;
 use crate::processor::{get_or_undef, le, loose_eq, or0};
 
@@ -43,11 +43,11 @@ pub(crate) fn run(s: &mut Scope) {
             }
         }
     }
-    for creep in s.power_creeps() {
-        let gt_ = s.game_time;
-        if gt_ >= to_number(&creep.get(atom!("ageTime"))) - 1.0 || le(&creep.get(atom!("hits")), &V::Num(0.0)) {
-            _die_power_creep::die(&creep, s);
-        }
+    let gt_ = s.game_time;
+    let mut dying = s.power_creeps();
+    dying.retain(|creep| gt_ >= to_number(&creep.get(atom!("ageTime"))) - 1.0 || le(&creep.get(atom!("hits")), &V::Num(0.0)) || truthy(&creep.get(atom!("killedByNuke"))));
+    for creep in dying {
+        _die_power_creep::die(&creep, s);
     }
 }
 

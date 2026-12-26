@@ -169,6 +169,12 @@ fn processor_fuzz_stronghold() {
     fuzz("stronghold", "processor.js", replay);
 }
 
+/// CHITIN_ORACLE=1: sieges of level 4 and 5 strongholds (engine 4.4.3's targeting.js) from the live oracle.
+#[test]
+fn processor_fuzz_fort() {
+    fuzz("fort", "processor.js", replay);
+}
+
 /// CHITIN_ORACLE=1: random power creep rooms (usePower on every target type, enableRoom, renew, ...).
 #[test]
 fn processor_fuzz_pc() {

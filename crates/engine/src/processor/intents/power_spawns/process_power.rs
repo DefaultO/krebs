@@ -26,7 +26,7 @@ pub fn run(object: &O, _intent: &V, scope: &mut RoomScope) -> Result<(), Crash> 
         }
     }
 
-    if lt(&get(&store, atom!("power"))?, &n(amount)) || lt(&get(&store, atom!("energy"))?, &n(amount * C::POWER_SPAWN_ENERGY_RATIO as f64)) {
+    if !ge(&get(&store, atom!("power"))?, &n(amount)) || !ge(&get(&store, atom!("energy"))?, &n(amount * C::POWER_SPAWN_ENERGY_RATIO as f64)) {
         return Ok(());
     }
 

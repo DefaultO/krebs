@@ -2,6 +2,29 @@
 
 Written by reading the reference sources (`reference/`, git-ignored). Each spec starts with an inventory of items with stable IDs used to track parity. Every rule cites `reference/<pkg>/<file>:<line>`.
 
+## Which engine version Krebs follows
+
+Krebs follows **@screeps/engine 4.4.3** (commit 7faf470, 2026-12-16). The specs were written from 4.3.2 (commit 8097782, "@8097782"
+in their headers): what they cite are the lines of that version, and where they and the table below differ, the table is right.
+What the official engine changed after 4.3.2:
+
+| Official commit | What it changes | In Krebs |
+| --- | --- | --- |
+| 34166100 (4.4.3) | Strongholds of level 4 and 5 choose their targets anew: harmless creeps are ignored, one that can be killed is picked at random, otherwise every tower and defender hits a target of its own | yes |
+| e7cecf19 (4.4.3) | `calcBodyDamage` moves to utils.js, for the targeting | yes |
+| a78f8b8e (4.4.3) | A surrounded spawn no longer kills a hostile creep to make room. In safe mode hostile creeps do not block the owner's spawn | yes |
+| cc4bc0eb (4.4.3) | Statistic `pvpDamage` | not yet |
+| c6142e43 (4.4.2) | Resource duplication: a creep dies once, and does nothing more after `suicide`; `withdraw`, `transferEnergy` of a link, `processPower`, `launchNuke`, `reverseReaction`, `cancelSpawning` and `removeConstructionSite` reject what they let through | yes |
+| 31f724b6 (4.4.1) | The last item of a stronghold's loot is counted with its own density | yes |
+| 9ba66985, 3a047ef1 (4.4.1) | The old pathfinder behind `PathFinder.use(false)` is removed | not yet |
+| 59800a1c (4.4.0) | Terminal nodes | In `mods/season12`, whose worlds have them. Its other change, that a tower repairs only what has a `CONSTRUCTION_COST`, is in the core |
+| 95993afe, 25f70e2c (4.4.0) | Terminal range no longer wraps around the edges of the world | no: `mods/season12` makes up for the wrapped range at the end of a tick, so the two have to change together |
+| 1d64f510 (4.4.0) | `Structure.destroy` refuses what has no `CONSTRUCTION_COST`, and the walls around a new player's room | yes |
+| 96b80d4f (4.4.0) | `Creep.repair` refuses what has no `CONSTRUCTION_COST` | yes |
+| 9296d595 (4.4.0) | A power creep killed by a nuke leaves no tombstone | yes |
+| ed7d6896 (4.4.0) | An intershard deal cannot spend more than the buyer has, and takes the money once | not yet |
+| fd4a73c0, 22d0b5c4, 572aaba3 (4.4.0) | Inside the official server only: `runtimeData.userObjects`, weights in the users queue | does not apply |
+
 ## [01-tick-loop.md](01-tick-loop.md) — 152 items
 
 The spec covers one full tick of the original private server, with 152 inventory items, each cited to source.

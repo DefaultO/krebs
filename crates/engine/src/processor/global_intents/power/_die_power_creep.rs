@@ -13,6 +13,19 @@ use crate::processor::{get_or_undef, gt, js_add, le, or0};
 
 pub(crate) fn die(object: &O, s: &mut Scope) {
     let g = |k| object.get(k);
+    // since engine 4.4.3 (c6142e43): `_.pull(roomObjectsByType.powerCreep, object)`, so nobody dies twice
+    s.pulled_power_creeps.push(object.clone());
+
+    let id = to_js_string(&g(atom!("_id")));
+    s.bulk_objects.remove(&id);
+    let update = obj(vec![("shard", V::Null), ("spawnCooldownTime", V::Num(s.now + POWER_CREEP_SPAWN_COOLDOWN as f64))]);
+    let _ = s.bulk_users_power_creeps.update(Target::Id(&id), &update);
+
+    // 9296d595: a nuke leaves no tombstone
+    if truthy(&g(atom!("killedByNuke"))) {
+        return;
+    }
+
     let say = get_or_undef(&g(atom!("actionLog")), atom!("say"));
     let saying = if truthy(&g(atom!("actionLog"))) && truthy(&say) && truthy(&get_or_undef(&say, atom!("isPublic"))) { get_or_undef(&say, atom!("message")) } else { V::Undef };
     // _.mapValues(object.powers, i => ({level: i.level}))
@@ -54,8 +67,4 @@ pub(crate) fn die(object: &O, s: &mut Scope) {
     }
 
     s.bulk_objects.insert(&tombstone, None);
-    let id = to_js_string(&g(atom!("_id")));
-    s.bulk_objects.remove(&id);
-    let update = obj(vec![("shard", V::Null), ("spawnCooldownTime", V::Num(s.now + POWER_CREEP_SPAWN_COOLDOWN as f64))]);
-    let _ = s.bulk_users_power_creeps.update(Target::Id(&id), &update);
 }

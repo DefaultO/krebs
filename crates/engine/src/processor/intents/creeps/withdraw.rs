@@ -1,15 +1,14 @@
 //! mirror: reference/engine/src/processor/intents/creeps/withdraw.js
 //! parity: FAITHFUL
 //! Verified against the official processor by the fixtures in crates/engine/tests/fixtures/creeps (generate.js).
-//! BUG-CRASH-WITHDRAW (C): a target without `store` crashes the room under `private` (as vanilla) and is a
-//! no-op where the row is fixed.
+//! Since engine 4.4.3 (c6142e43) a target without `store` or without the resource is a no-op (BUG-CRASH-WITHDRAW is gone).
 
 use crate::atom;
 use crate::constants::{EVENT_TRANSFER, LAB_ENERGY_CAPACITY, LAB_MINERAL_CAPACITY, PWR_DISRUPT_TERMINAL};
 use crate::doc::Atom;
 use crate::live::{to_number, truthy, Crash, O, V};
 use crate::processor::{
-    eq_str, get_or_undef, gt, js_add, js_min, lodash_find, lodash_match, loose_eq, lt, obj, obj1, or0, out_of_range, prop, push_event, put, resource_type, room_object,
+    eq_str, get_or_undef, gt, js_add, js_min, lodash_find, lodash_match, loose_eq, obj, obj1, or0, out_of_range, prop, push_event, put, resource_type, room_object,
     type_is, update, RoomScope,
 };
 use crate::utils;
@@ -21,9 +20,9 @@ pub fn run(object: &O, intent: &V, scope: &mut RoomScope) -> Result<(), Crash> {
     let rt = Atom::intern(rt.as_str());
 
     let empty_space = to_number(&object.get(atom!("storeCapacity"))) - utils::calc_resources(&V::Obj(object.clone()))?;
-    let mut amount = V::Num(js_min(to_number(&prop(intent, atom!("amount"))?), empty_space));
+    let amount = js_min(to_number(&prop(intent, atom!("amount"))?), empty_space);
 
-    if truthy(&object.get(atom!("spawning"))) || !truthy(&object.get(atom!("storeCapacity"))) || lt(&amount, &V::Num(0.0)) {
+    if truthy(&object.get(atom!("spawning"))) || !truthy(&object.get(atom!("storeCapacity"))) || amount.is_nan() || amount <= 0.0 {
         return Ok(());
     }
     let game_time = V::Num(scope.game_time as f64);
@@ -34,6 +33,10 @@ pub fn run(object: &O, intent: &V, scope: &mut RoomScope) -> Result<(), Crash> {
         }
     }
     let Some(target) = room_object(scope, &prop(intent, atom!("id"))?) else { return Ok(()) };
+    let target_store = target.get(atom!("store"));
+    if !truthy(&target_store) {
+        return Ok(());
+    }
     if !loose_eq(&user, &target.get(atom!("user")))
         && scope.room_objects.near(&target.get(atom!("x")), &target.get(atom!("y"))).any(|i| {
             eq_str(&i.get(atom!("type")), "rampart")
@@ -60,14 +63,11 @@ pub fn run(object: &O, intent: &V, scope: &mut RoomScope) -> Result<(), Crash> {
         }
     }
 
-    let target_store = target.get(atom!("store"));
-    if !truthy(&target_store) && scope.ctx.compat.fix("BUG-CRASH-WITHDRAW") {
+    let available = or0(prop(&target_store, rt)?);
+    if !gt(&available, &V::Num(0.0)) {
         return Ok(());
     }
-    let have = prop(&target_store, rt)?;
-    if gt(&amount, &have) {
-        amount = have;
-    }
+    let amount = V::Num(js_min(amount, to_number(&available)));
 
     let store = object.get(atom!("store"));
     put(&store, rt, js_add(&or0(prop(&store, rt)?), &amount))?;

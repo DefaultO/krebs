@@ -83,6 +83,10 @@ fn check_priorities(intents: &V, action: &Action) -> Result<bool, Crash> {
 pub fn run(object: &O, object_intents: &V, scope: &mut RoomScope) -> Result<(), Crash> {
     for action in actions() {
         if check_priorities(object_intents, action)? {
+            // intents.js:40: the creep is already dead (e.g. suicide), its remaining actions are not processed
+            if scope.room_objects.get(&crate::live::to_js_string(&object.get(crate::atom!("_id")))).is_none() {
+                return Ok(());
+            }
             (action.run)(object, &prop(object_intents, action.name)?, scope)?;
         }
     }

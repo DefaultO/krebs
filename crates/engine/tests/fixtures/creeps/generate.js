@@ -701,6 +701,18 @@ function utilsCases() {
     const without = h.chance(0.5);
     call('calcBodyEffectiveness', [body, part, method, 2, without], () => utils.calcBodyEffectiveness(body, part, method, 2, without));
   }
+  // Engine 4.4.3: the hits a body loses. Its own generator, so that the cases after it stay the same.
+  const d = prng(443);
+  for (let i = 0; i < 600; i++) {
+    const body = Array.from({ length: d.int(51) }, () => {
+      const type = d.chance(0.4) ? 'tough' : d.pick(Object.keys(BOOST));
+      const p = { type, hits: d.pick([0, 100, 100, 100, d.int(101)]) };
+      if (BOOST[type].length && d.chance(0.6)) p.boost = d.pick(BOOST[type]);
+      return p;
+    });
+    const damage = d.pick([0, d.int(200), d.int(5000), d.int(200000) / 37, d.rand() * 6000]);
+    call('calcBodyDamage', [body, damage], () => utils.calcBodyDamage(body, damage));
+  }
   // Not arrays: V8's error text names the callee expression.
   for (const body of [{}, 'abc', 5, null]) {
     call('calcBodyEffectiveness', [body, 'move', 'fatigue', 1, false], () => utils.calcBodyEffectiveness(body, 'move', 'fatigue', 1, false));

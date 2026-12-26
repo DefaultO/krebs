@@ -1,10 +1,10 @@
 //! mirror: reference/engine/src/processor/intents/invader-core/stronghold/stronghold.js
 //! parity: FAITHFUL
 //!
-//! Math.random draws come from the room stream (RNG-SITES): the deploy duration, the tower refill chance and the
-//! population shuffles, in vanilla's call order.
+//! Math.random draws come from the room stream (RNG-SITES): the deploy duration, the tower refill chance, the
+//! population shuffles and `targeting`, in vanilla's call order.
 
-use super::{creeps, defence};
+use super::{creeps, defence, targeting};
 use crate::atom;
 use crate::constants as C;
 use crate::doc::Atom;
@@ -13,7 +13,7 @@ use crate::processor::common::fake_runtime::Intents;
 use crate::processor::global::obj;
 use crate::processor::intents::creeps::keepers::pretick::lodash_extremum;
 use crate::processor::{get_or_undef, js_add, js_max, lodash_match, lodash_match_str, loose_eq, prop, room_object_list, update, RoomScope};
-use crate::utils::{calc_body_effectiveness, calc_reward, dist};
+use crate::utils::{calc_reward, dist};
 use std::collections::BTreeMap;
 
 /// The behavior context (invader-core/pretick.js:55).
@@ -75,6 +75,7 @@ pub fn run_behavior(name: &str, cx: &mut Context, scope: &mut RoomScope) -> Resu
             if !refill_towers(cx, scope)? {
                 refill_creeps(cx)?;
             }
+            cx.hostiles.retain(targeting::is_dangerous);
             if !truthy(&cx.core.get(atom!("population"))) {
                 let entry = |b: &str, h: &str| obj(vec![("body", V::str(b)), ("behavior", V::str(h))]);
                 let population = if name == "bunker4" {
@@ -105,7 +106,7 @@ pub fn run_behavior(name: &str, cx: &mut Context, scope: &mut RoomScope) -> Resu
             cx.spots = assign_defenders(cx)?;
             maintain_population(cx, scope)?;
             towers_maintenance(cx);
-            focus_max(cx, scope)?;
+            targeting::focus(cx, scope)?;
         }
         _ => {}
     }
@@ -408,71 +409,6 @@ fn focus_closest(cx: &Context) -> Result<bool, Crash> {
         cx.intents.set(&t.get(atom!("_id")), "attack", obj(vec![("id", get_or_undef(&target, atom!("_id")))]));
     }
     defenders_engage(cx, &target);
-    Ok(true)
-}
-
-fn focus_max(cx: &Context, scope: &RoomScope) -> Result<bool, Crash> {
-    if cx.hostiles.is_empty() {
-        return Ok(false);
-    }
-    let game_time = scope.game_time as f64;
-    let mut active = Vec::new();
-    for t in &cx.towers {
-        if crate::processor::ge(&energy_of(t)?, &V::Num(C::TOWER_ENERGY_COST as f64)) {
-            active.push(t.clone());
-        }
-    }
-    let tower_damage = |creep: &V, tower: &O| -> f64 {
-        let mut r = dist(creep, &V::Obj(tower.clone()));
-        let mut amount = C::TOWER_POWER_ATTACK as f64;
-        if r > C::TOWER_OPTIMAL_RANGE as f64 {
-            if r > C::TOWER_FALLOFF_RANGE as f64 {
-                r = C::TOWER_FALLOFF_RANGE as f64;
-            }
-            amount -= amount * C::TOWER_FALLOFF * (r - C::TOWER_OPTIMAL_RANGE as f64) / (C::TOWER_FALLOFF_RANGE - C::TOWER_OPTIMAL_RANGE) as f64;
-        }
-        for power in [C::PWR_OPERATE_TOWER, C::PWR_DISRUPT_TOWER] {
-            let p = V::Num(power as f64);
-            if let Some(effect) = crate::processor::lodash_find(&tower.get(atom!("effects")), |e| lodash_match(e, atom!("power"), &p)) {
-                if crate::processor::gt(&get_or_undef(&effect, atom!("endTime")), &V::Num(game_time)) {
-                    let i = to_number(&get_or_undef(&effect, atom!("level"))) - 1.0;
-                    let m = C::power_info(power).and_then(|pi| pi.effect).filter(|_| (0.0..5.0).contains(&i) && i.fract() == 0.0).map_or(f64::NAN, |e| e[i as usize]);
-                    amount *= m;
-                }
-            }
-        }
-        amount.floor()
-    };
-    // lodash arraySum: from the last element, `+x || 0`
-    let sum = |xs: Vec<f64>| xs.into_iter().rev().fold(0.0, |a, x| a + if x.is_nan() { 0.0 } else { x });
-    let target = lodash_extremum(
-        &cx.hostiles,
-        |creep| {
-            let cv = V::Obj(creep.clone());
-            let mut damage = sum(active.iter().map(|t| tower_damage(&cv, t)).collect());
-            damage += sum(cx
-                .defenders
-                .iter()
-                .map(|d| {
-                    let dv = V::Obj(d.clone());
-                    let mut x = 0.0;
-                    if range(&dv, &cv) <= 3.0 && has_part(d, C::RANGED_ATTACK) {
-                        x += calc_body_effectiveness(&d.get(atom!("body")), C::RANGED_ATTACK, "rangedAttack", C::RANGED_ATTACK_POWER as f64, false).unwrap_or(f64::NAN);
-                    }
-                    if range(&dv, &cv) <= 1.0 && has_part(d, C::ATTACK) {
-                        x += calc_body_effectiveness(&d.get(atom!("body")), C::ATTACK, "attack", C::ATTACK_POWER as f64, false).unwrap_or(f64::NAN);
-                    }
-                    x
-                })
-                .collect());
-            damage
-        },
-        true,
-    );
-    defenders_engage(cx, &target);
-    for t in &active {
-        cx.intents.set(&t.get(atom!("_id")), "attack", obj(vec![("id", get_or_undef(&target, atom!("_id")))]));
-    }
     Ok(true)
 }
 

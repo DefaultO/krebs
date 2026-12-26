@@ -2,54 +2,21 @@
 //! parity: FAITHFUL
 //! Verified against the official processor by the fixtures in crates/engine/tests/fixtures/creeps (generate.js).
 //! A spawning creep on a spawn delegates to spawns/_born-creep (another package), which the fixtures do not reach.
-//! BUG-DIE-DOUBLE (R) is replicated: nothing returns after a death.
+//! Since engine 4.4.3 (c6142e43) a death ends the creep's tick (BUG-DIE-DOUBLE is gone).
 
 use crate::atom;
 use crate::constants::{CLAIM, CREEP_CLAIM_LIFE_TIME, CREEP_LIFE_TIME, EVENT_EXIT};
 use crate::live::{is_equal, to_js_string, to_number, truthy, Crash, O, V};
 use crate::processor::intents::movement;
 use crate::processor::{
-    boosts_entry, bulk_remove, delete_room_object, eq_str, get_or_undef, gt, js_add, js_min, js_round, lodash_match_str, lodash_values, loose_eq, lt, obj, prop, push_event,
-    read_crash, room_object_list, type_is, update, RoomScope,
+    bulk_remove, delete_room_object, eq_str, get_or_undef, gt, js_add, lodash_match_str, lodash_values, loose_eq, lt, obj, push_event, read_crash, room_object_list, type_is,
+    update, RoomScope,
 };
 use crate::utils;
 
 /// tick.js:7 _applyDamage: TOUGH boosts reduce the summed damage (DMG-TOUGH).
 fn apply_damage(object: &O, damage: f64) -> Result<(), Crash> {
-    let mut damage = damage;
-    let mut damage_reduce = 0.0;
-    let mut damage_effective = damage;
-    let body = object.get(atom!("body"));
-    let mut boosted = false;
-    for i in lodash_values(&body) {
-        if truthy(&prop(&i, atom!("boost"))?) {
-            boosted = true;
-            break;
-        }
-    }
-    if boosted {
-        let len = to_number(&prop(&body, atom!("length"))?);
-        let mut i = 0.0;
-        while i < len {
-            if damage_effective <= 0.0 {
-                break;
-            }
-            let part = crate::processor::get_index(&body, i);
-            i += 1.0;
-            let mut damage_ratio = 1.0;
-            let boost = prop(&part, atom!("boost"))?;
-            if truthy(&boost) {
-                let ty = to_js_string(&get_or_undef(&part, atom!("type")));
-                if let Some(d) = boosts_entry(&ty, &boost)?.and_then(|e| e.iter().find(|(m, _)| *m == "damage").map(|(_, d)| *d)) {
-                    damage_ratio = d;
-                }
-            }
-            let hits_effective = to_number(&get_or_undef(&part, atom!("hits"))) / damage_ratio;
-            damage_reduce += js_min(hits_effective, damage_effective) * (1.0 - damage_ratio);
-            damage_effective -= js_min(hits_effective, damage_effective);
-        }
-    }
-    damage -= js_round(damage_reduce);
+    let damage = utils::calc_body_damage(&object.get(atom!("body")), damage)?;
     object.set(atom!("hits"), V::Num(to_number(&object.get(atom!("hits"))) - damage));
     Ok(())
 }
@@ -123,6 +90,7 @@ pub fn tick(object: &O, scope: &mut RoomScope) -> Result<(), Crash> {
             }
             if game_time >= to_number(&object.get(atom!("ageTime"))) - 1.0 {
                 super::_die::die(object, None, false, scope, None)?;
+                return Ok(());
             }
         }
 
@@ -140,6 +108,7 @@ pub fn tick(object: &O, scope: &mut RoomScope) -> Result<(), Crash> {
     let hits = object.get(atom!("hits"));
     if matches!(hits, V::Num(n) if n.is_nan()) || crate::processor::le(&hits, &V::Num(0.0)) {
         super::_die::die(object, None, true, scope, None)?;
+        return Ok(());
     }
 
     if truthy(&object.get(atom!("userSummoned"))) {
@@ -155,6 +124,7 @@ pub fn tick(object: &O, scope: &mut RoomScope) -> Result<(), Crash> {
         }
         if foreign {
             super::_die::die(object, None, false, scope, None)?;
+            return Ok(());
         }
     }
 

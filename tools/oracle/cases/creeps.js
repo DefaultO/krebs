@@ -104,7 +104,7 @@ const add = (s) => cases.push(s.build());
   add(s);
 }
 {
-  const s = base('withdraw: a target without a store crashes the room (BUG-CRASH-WITHDRAW, private)', ['creeps/withdraw.js:43']);
+  const s = base('withdraw: a target without a store (crashed the room before 4.4.2)', ['creeps/withdraw.js:43']);
   const c = s.creep(11, 11, { body: 'carry,move', store: {} });
   s.intent('u1', c, 'withdraw', { id: s.src, resourceType: 'energy', amount: 10 });
   add(s);

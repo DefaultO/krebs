@@ -13,7 +13,7 @@
 use crate::atom;
 use crate::constants::{self, BodyPart, ResourceType, StructureType};
 use crate::live::{strict_eq, to_js_string, to_number, truthy, Crash, RoomObjects, O, V};
-use crate::processor::{boosts_entry, eq_str, get_or_undef, js_add, js_max, js_round, lodash_match, lodash_match_str, lodash_sum, lodash_values, loose_eq, lt, prop, RoomScope};
+use crate::processor::{boosts_entry, eq_str, get_or_undef, js_add, js_max, js_min, js_round, lodash_match, lodash_match_str, lodash_sum, lodash_values, loose_eq, lt, prop, RoomScope};
 use crate::terrain::RoomTerrain;
 use std::str::FromStr;
 use util::rng::Rng;
@@ -280,7 +280,44 @@ pub(crate) fn for_each_items(v: &V, callee: &str) -> Result<Vec<V>, Crash> {
     }
 }
 
-/// utils.js:638 dist.
+/// utils.js:642 calcBodyDamage (4.4.3, e7cecf19): the hits a body loses from `damage` after its boosted parts (TOUGH)
+/// took their share, in body order.
+pub fn calc_body_damage(body: &V, damage: f64) -> Result<f64, Crash> {
+    let mut damage_reduce = 0.0;
+    let mut damage_effective = damage;
+    let mut boosted = false;
+    for i in lodash_values(body) {
+        if truthy(&prop(&i, atom!("boost"))?) {
+            boosted = true;
+            break;
+        }
+    }
+    if boosted {
+        let len = to_number(&prop(body, atom!("length"))?);
+        let mut i = 0.0;
+        while i < len {
+            if damage_effective <= 0.0 {
+                break;
+            }
+            let part = crate::processor::get_index(body, i);
+            i += 1.0;
+            let mut damage_ratio = 1.0;
+            let boost = prop(&part, atom!("boost"))?;
+            if truthy(&boost) {
+                let ty = to_js_string(&get_or_undef(&part, atom!("type")));
+                if let Some(d) = boosts_entry(&ty, &boost)?.and_then(|e| e.iter().find(|(m, _)| *m == "damage").map(|(_, d)| *d)) {
+                    damage_ratio = d;
+                }
+            }
+            let hits_effective = to_number(&get_or_undef(&part, atom!("hits"))) / damage_ratio;
+            damage_reduce += js_min(hits_effective, damage_effective) * (1.0 - damage_ratio);
+            damage_effective -= js_min(hits_effective, damage_effective);
+        }
+    }
+    Ok(damage - js_round(damage_reduce))
+}
+
+/// utils.js:663 dist.
 pub fn dist(a: &V, b: &V) -> f64 {
     let (a, b) = (position_of(a), position_of(b));
     let c = |o: &V, k| to_number(&get_or_undef(o, k));
@@ -401,7 +438,7 @@ pub fn capacity_for_resource(object: &V, resource_type: &str) -> V {
     V::Num(js_max(0.0, to_number(&capacity) - used))
 }
 
-/// utils.js:677 calcReward (BUG-CALC-REWARD replicated: the last slot divides by `densities[len-1]`).
+/// utils.js calcReward (since 4.4.3, 31f724b6, the last slot divides by its own density).
 pub fn calc_reward(resource_densities: &O, target_density: f64, items_limit: Option<f64>, rng: &mut Rng) -> V {
     let mut resources = Vec::new();
     let mut densities = Vec::new();
@@ -425,8 +462,7 @@ pub fn calc_reward(resource_densities: &O, target_density: f64, items_limit: Opt
         current_density += result[i] * densities[order[i]];
     }
     let last = order.len() - 1;
-    let d = densities.get(last).copied().unwrap_or(f64::NAN);
-    result[last] = js_max(0.0, js_round((target_density - current_density) / d));
+    result[last] = js_max(0.0, js_round((target_density - current_density) / densities[order[last]]));
     for (i, &o) in order.iter().enumerate() {
         out.set(resources[o], V::Num(result[i]));
     }
@@ -618,6 +654,7 @@ mod oracle {
             "calcResources" => num(calc_resources(&v(a(0)))?),
             "capacityForResource" => capacity_for_resource(&v(a(0)), &s(1)),
             "calcBodyEffectiveness" => num(calc_body_effectiveness(&v(a(0)), &s(1), &s(2), f(3), a(4).as_bool().unwrap())?),
+            "calcBodyDamage" => num(calc_body_damage(&v(a(0)), f(1))?),
             "dist" => num(dist(&v(a(0)), &v(a(1)))),
             "comparatorDistance" => num(comparator_distance(&v(a(0)))(&v(a(1)), &v(a(2)))),
             "isAtEdge" => V::Bool(is_at_edge(&v(a(0)))),

@@ -26,7 +26,7 @@ pub fn tick(object: &O, scope: &mut RoomScope) -> Result<(), Crash> {
                 die(&target, Some(0.0), true, scope, Some(C::EVENT_ATTACK_TYPE_NUKE))?;
             }
             if loose_eq(&kind, &s("powerCreep")) {
-                update(&mut scope.bulk, &target, vec![(atom!("hits"), n(0.0))])?;
+                update(&mut scope.bulk, &target, vec![(atom!("hits"), n(0.0)), (atom!("killedByNuke"), V::Bool(true))])?;
             }
             if ["constructionSite", "energy", "tombstone", "ruin"].iter().any(|t| loose_eq(&kind, &s(t))) {
                 remove_object(scope, &target);

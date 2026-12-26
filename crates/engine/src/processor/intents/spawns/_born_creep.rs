@@ -7,7 +7,6 @@ use crate::atom;
 use crate::constants as C;
 use crate::live::{Crash, O, V};
 use crate::processor::intents::_calc_spawns::support::*;
-use crate::processor::intents::creeps::_die::die;
 use crate::processor::intents::movement::is_tile_busy;
 use crate::processor::RoomScope;
 
@@ -16,17 +15,22 @@ pub fn born_creep(spawn: &O, creep: &O, scope: &mut RoomScope) -> Result<bool, C
     born_creep_maybe(spawn, Some(creep), scope)
 }
 
-/// The same; `creep` is undefined when the spawning creep is gone (the update is then a no-op, the
-/// stomp still kills). ponytail: becomes `born_creep` itself once the interface request lands.
+/// The same; `creep` is undefined when the spawning creep is gone (the update is then a no-op).
+/// ponytail: becomes `born_creep` itself once the interface request lands. No spawn stomp since engine 4.4.3 (a78f8b8e).
 pub fn born_creep_maybe(spawn: &O, creep: Option<&O>, scope: &mut RoomScope) -> Result<bool, Crash> {
     let user = spawn.get(atom!("user"));
     let (sx, sy) = (spawn.get(atom!("x")), spawn.get(atom!("y")));
+
+    // in safe mode, the room owner's creeps may step over hostile creeps, so they don't block the exit either
+    let safe_mode_owner =
+        scope.room_controller.as_ref().is_some_and(|c| gt(&c.get(atom!("safeMode")), &n(scope.game_time as f64)) && loose_eq(&c.get(atom!("user")), &user));
 
     // `i.x == newX && i.y == newY` and an unwalkable object or an unwalkable site.
     let check_obstacle = |i: &O, x: &V, y: &V| {
         loose_eq(&i.get(atom!("x")), x)
             && loose_eq(&i.get(atom!("y")), y)
             && (is_obstacle_type(&i.get(atom!("type")))
+                && !(safe_mode_owner && (i.eq_str(atom!("type"), "creep") || i.eq_str(atom!("type"), "powerCreep")) && !loose_eq(&i.get(atom!("user")), &user))
                 || i.eq_str(atom!("type"), "constructionSite") && is_obstacle_type(&i.get(atom!("structureType"))))
     };
 
@@ -39,11 +43,9 @@ pub fn born_creep_maybe(spawn: &O, creep: Option<&O>, scope: &mut RoomScope) -> 
             _ => return Err(Crash("directions is not iterable".into())),
         };
     }
-    let other_directions: Vec<V> = (1..=8).map(|d| n(d as f64)).filter(|d| !contains(&directions, d)).collect();
 
     let (mut new_x, mut new_y) = (V::Undef, V::Undef);
     let mut is_occupied = false;
-    let mut hostile_occupied: Option<O> = None;
     // find the first direction where the creep can spawn
     for direction in &directions {
         let (dx, dy) = offsets_by_direction(direction).ok_or_else(|| Crash("undefined is not iterable (cannot read property Symbol(Symbol.iterator))".into()))?;
@@ -58,49 +60,12 @@ pub fn born_creep_maybe(spawn: &O, creep: Option<&O>, scope: &mut RoomScope) -> 
         if !is_occupied {
             break;
         }
-
-        // remember the first direction where we found a hostile creep
-        if hostile_occupied.is_none() {
-            hostile_occupied = room_find(scope, |i| {
-                loose_eq(&i.get(atom!("x")), &new_x)
-                    && loose_eq(&i.get(atom!("y")), &new_y)
-                    && i.eq_str(atom!("type"), "creep")
-                    && !loose_eq(&i.get(atom!("user")), &user)
-            });
-        }
     }
 
     // if we found a place to spawn, do so
     if !is_occupied {
         if let Some(creep) = creep {
             update(&mut scope.bulk, creep, vec![(atom!("x"), new_x), (atom!("y"), new_y), (atom!("spawning"), V::Bool(false))])?;
-        }
-        return Ok(true);
-    }
-
-    // spawn is surrounded, spawnstomp the first hostile we found above, unless...
-    if let Some(hostile) = hostile_occupied {
-        // bail if there's an opening we could spawn to but chose not to
-        for direction in &other_directions {
-            let (dx, dy) = offsets_by_direction(direction).expect("1..8");
-
-            let (x, y) = (add(&sx, &n(dx)), add(&sy, &n(dy)));
-            let occupied = room_any(scope, |i| check_obstacle(i, &x, &y))
-                || check_terrain(scope.room_terrain, &x, &y, C::TERRAIN_MASK_WALL)
-                || is_tile_busy(scope, &x, &y);
-
-            if !occupied {
-                return Ok(false);
-            }
-        }
-
-        die(&hostile, None, true, scope, None)?;
-        if let Some(creep) = creep {
-            update(
-                &mut scope.bulk,
-                creep,
-                vec![(atom!("x"), hostile.get(atom!("x"))), (atom!("y"), hostile.get(atom!("y"))), (atom!("spawning"), V::Bool(false))],
-            )?;
         }
         return Ok(true);
     }

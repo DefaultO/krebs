@@ -42,7 +42,7 @@ author's local copy of these projects. It is not published.
 
 | Project | Version used | Licence | What Krebs takes from it |
 | --- | --- | --- | --- |
-| [screeps/engine](https://github.com/screeps/engine) | 4.3.2, commit 8097782 | ISC | `crates/engine` is a Rust port of its processor. `crates/runtime/js/engine` is its game API, copied with changes. |
+| [screeps/engine](https://github.com/screeps/engine) | 4.4.3, commit 7faf470 | ISC | `crates/engine` is a Rust port of its processor. `crates/runtime/js/engine` is its game API, copied with changes. |
 | [screeps/driver](https://github.com/screeps/driver) | 5.3.0, commit cf63d8a | ISC | `crates/runtime/js/driver` is copied with changes. `crates/pathfinder` is a Rust port of its native pathfinder, `native/src/pf.cc`, whose author line names Marcel Laverdet. `crates/engine/src/runner` follows its runner. |
 | [screeps/common](https://github.com/screeps/common) | 2.16.1, commit 2fb779b | ISC | `crates/runtime/js/common`, `crates/runtime/js/cli/storage.js`, game constants. |
 | [screeps/backend](https://github.com/screeps/backend) | 3.3.0 | ISC | `crates/backend` follows its API and sockets. `crates/runtime/js/cli` is its server console, copied with changes. |

@@ -20,7 +20,7 @@ pub fn run(object: &O, intent: &V, scope: &mut RoomScope) -> Result<(), Crash> {
         return Ok(());
     }
     let (store, capacity) = (object.get(atom!("store")), object.get(atom!("storeCapacityResource")));
-    if lt(&get(&store, atom!("G"))?, &get(&capacity, atom!("G"))?) || lt(&get(&store, atom!("energy"))?, &get(&capacity, atom!("energy"))?) {
+    if !ge(&get(&store, atom!("G"))?, &get(&capacity, atom!("G"))?) || !ge(&get(&store, atom!("energy"))?, &get(&capacity, atom!("energy"))?) {
         return Ok(());
     }
     if gt(&object.get(atom!("cooldownTime")), &n(game_time)) {

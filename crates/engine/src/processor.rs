@@ -105,6 +105,7 @@ pub mod intents {
             pub mod defence;
             #[allow(clippy::module_inception)]
             pub mod stronghold;
+            pub mod targeting;
         }
         pub mod tick;
         pub mod transfer;
@@ -2958,17 +2959,16 @@ pub(crate) mod tests {
         assert!(r.next.as_ref().unwrap().map_view.contains(r#""u1":[[10,10]]"#));
     }
 
-    /// BUG-DIE-DOUBLE (R): hits ≤ 0 calls _die at tick.js:110 and again at tick.js:134.
+    /// Since engine 4.4.3 (c6142e43) a creep with hits ≤ 0 dies once: one tombstone, one lost creep.
     #[test]
-    fn violent_death_twice() {
+    fn violent_death_once() {
         let f = Fixture::new();
         let prev = snapshot(&[creep("c1", 10, 10, &["move"], r#"{"energy":5}"#, 50, "").replace(r#""hits":100,"hitsMax""#, r#""hits":0,"hitsMax""#)]);
         let r = f.run(&prev, RoomIntents { users: Vec::new() });
         let ins = inserts(&r);
-        assert_eq!(ins.len(), 2, "{ins:?}");
-        assert_eq!(ins[0], ins[1]);
+        assert_eq!(ins.len(), 1, "{ins:?}");
         assert!(ins[0].ends_with(r#""store":{"energy":15}}"#), "10 body energy (0.2 × 1500/1500 × 50) + 5 carried: {}", ins[0]);
-        assert_eq!(r.stats, vec![(U1, atom!("creepsLost"), 1.0), (U1, atom!("creepsLost"), 1.0)]);
+        assert_eq!(r.stats, vec![(U1, atom!("creepsLost"), 1.0)]);
     }
 
     /// movement.js:204-251 and _add-fatigue.js: cost 2 per non-MOVE part on plain (10 on swamp, 1 on a
@@ -3009,19 +3009,18 @@ pub(crate) mod tests {
         }
     }
 
-    /// BUG-CRASH-WITHDRAW (C): private replicates the room crash, mmo skips the intent.
+    /// Since engine 4.4.3 (c6142e43) a withdraw from a target without a store is skipped (it crashed the room before).
     #[test]
-    fn withdraw_crash_by_profile() {
+    fn withdraw_without_store() {
         let mut f = Fixture::new();
         let road = r#"{"_id":"r1","type":"road","x":11,"y":10,"room":"W1N1","hits":5000,"hitsMax":5000}"#;
         let prev = snapshot(&[creep("c1", 10, 10, &["carry", "move"], "{}", 50, ""), road.into()]);
         let i = || intents(&[(U1, &[("c1", r#"{"withdraw":{"id":"r1","amount":10,"resourceType":"energy"}}"#)])]);
-        let r = f.run(&prev, i());
-        assert_eq!(r.crashed, Some(Crash("Cannot read properties of undefined (reading 'energy')".into())));
-        assert!(r.next.is_none() && !r.activate_next && r.inserts.is_empty());
-        f.compat = policy::Compat::new(policy::Profile::Mmo);
-        let r = f.run(&prev, i());
-        assert!(r.crashed.is_none() && r.activate_next);
+        for profile in [policy::Profile::Private, policy::Profile::Mmo] {
+            f.compat = policy::Compat::new(profile);
+            let r = f.run(&prev, i());
+            assert!(r.crashed.is_none() && r.activate_next);
+        }
     }
 
     /// An unchanged room keeps its snapshot (§5.2 step 11).

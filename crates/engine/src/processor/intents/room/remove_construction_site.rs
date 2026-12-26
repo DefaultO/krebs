@@ -22,8 +22,8 @@ pub fn run(user: UserIdx, intent: &V, scope: &mut RoomScope) -> Result<(), Crash
         return Ok(());
     }
 
-    // the site stays in roomObjects (ROOM-REMOVE-CSITE)
-    bulk_remove(&mut scope.bulk, &object.get(atom!("_id")));
+    // since engine 4.4.3 (c6142e43) the site also leaves roomObjects (ROOM-REMOVE-CSITE is gone)
+    remove_object(scope, &object);
     if gt(&object.get(atom!("progress")), &n(1.0)) {
         let room = to_js_string(&object.get(atom!("room")));
         let refund = (object.num(atom!("progress")) / 2.0).floor();

@@ -193,7 +193,7 @@ async function cli() {
     for (const f of files) await gen(f, args[0] === 'all' ? undefined : args[1]);
   } else if (mode === 'fuzz') {
     const gens = require('./lib/scenario');
-    const random = { room: gens.random, recorded: gens.randomRecorded, global: gens.randomGlobal, npc: gens.randomNpc, stronghold: gens.randomStronghold, cron: gens.randomCron, pc: gens.randomPc }[args[2] || 'room'];
+    const random = { room: gens.random, recorded: gens.randomRecorded, global: gens.randomGlobal, npc: gens.randomNpc, stronghold: gens.randomStronghold, fort: gens.randomFort, cron: gens.randomCron, pc: gens.randomPc }[args[2] || 'room'];
     const seed = Number(args[0] || 1), n = Number(args[1] || 100);
     for (let i = 0; i < n; i++) {
       const c = random(seed, i);

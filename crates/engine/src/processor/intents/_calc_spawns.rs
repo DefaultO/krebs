@@ -425,26 +425,6 @@ pub(crate) mod support {
         scope.room_objects.get(&to_js_string(id))
     }
 
-    /// `roomObjects` is a plain `{}` (driver mapById): a key it does not own can still name an
-    /// Object.prototype member, a truthy value whose game fields (`type`, `store`, …) are all undefined.
-    pub fn inherited(id: &V) -> bool {
-        matches!(
-            &*to_js_string(id),
-            "constructor"
-                | "__defineGetter__"
-                | "__defineSetter__"
-                | "hasOwnProperty"
-                | "__lookupGetter__"
-                | "__lookupSetter__"
-                | "isPrototypeOf"
-                | "propertyIsEnumerable"
-                | "toString"
-                | "valueOf"
-                | "__proto__"
-                | "toLocaleString"
-        )
-    }
-
     /// `bulk.remove(object._id); delete roomObjects[object._id];`
     pub fn remove_object(scope: &mut RoomScope, object: &O) {
         let id = object.get(atom!("_id"));
@@ -1502,8 +1482,9 @@ pub(crate) mod oracle {
         let objects = r#"[{"_id":"s1","type":"spawn","x":1,"y":1,"user":"u1","spawning":{"name":"Bob","spawnTime":1001}}]"#;
         with_scope(Profile::Mmo, objects, "[]", |scope| {
             let spawn = scope.room_objects.get("s1").unwrap();
+            // engine 4.4.3: without the creep nothing happens
             i::spawns::cancel_spawning::run(&spawn, &json_v("{}"), scope).unwrap();
-            assert_eq!(ops(&mut scope.bulk), r#"[{"op":"update","id":"s1","update":{"$set":{"spawning":null}}}]"#);
+            assert_eq!(ops(&mut scope.bulk), "[]");
         });
     }
 
