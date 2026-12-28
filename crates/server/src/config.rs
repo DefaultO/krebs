@@ -199,14 +199,18 @@ impl Config {
         };
 
         let int = |k: &str, v: &str| v.parse::<u64>().map_err(|_| format!("--{k}: not a number: {v:?}"));
+	// hi guys
+	// changed as u16 would wrap so --port 70000 became 4464
+	//please accept this
+	let port_flag = |k: &str, v: &str| v.parse::<u16>().map_err(|_| format!("--{k}: not a port from 0 to 65535: {v:?}"));
         for (k, v) in &args.flags {
             match k.as_str() {
                 "config" | "profile" | "force" | "friends" | "password-stdin" | "announce-port" | "password" | "email" | "server" | "bots" | "ticks" | "warmup" | "report-every" | "save-every" | "bot" | "max-memory-mb" | "scenario" | "tile" | "load" | "save" | "console" | "p3-repeat" => {}
                 "data" => c.data = PathBuf::from(v),
                 "mods" => c.mods = v.split(',').map(str::trim).filter(|m| !m.is_empty()).map(str::to_string).collect(),
                 "host" => c.http_host = v.clone(),
-                "port" => c.http_port = int(k, v)? as u16,
-                "cli-port" => c.cli_port = int(k, v)? as u16,
+                "port" => c.http_port = port_flag(k, v)?, //changed from "port" => c.http_port = int(k, v)? as u16,
+                "cli-port" => c.cli_port = port_flag(k, v)?, // changed from "cli-port" => c.cli_port = int(k, v)? as u16,
                 "tick-rate" => {
                     c.tick_rate_ms = int(k, v)? as u32;
                     c.engine.main_loop_min_duration_ms = c.tick_rate_ms; // CFG-TICKRATE: one value
@@ -273,6 +277,8 @@ mod tests {
         let e = &c.engine;
         assert_eq!((e.main_loop_min_duration_ms, e.main_loop_reset_interval_ms, e.cpu_max_per_tick, e.cpu_bucket_size, e.history_chunk_size), (1000, 5000, 500, 10000, 20));
         assert!(Config::load(&args("serve --bogus 1")).is_err());
+	assert!(Config::load(&args("serve --port 70000")).is_err()); //new test lines  for the edit
+	assert!(Config::load(&args("serve --cli-port 65536")).is_err());
         let c = Config::load(&args("serve --tick-rate 0")).unwrap();
         assert_eq!((c.tick_rate_ms, c.engine.main_loop_min_duration_ms), (0, 0));
         assert_eq!(sector_range(2), -1..1);
