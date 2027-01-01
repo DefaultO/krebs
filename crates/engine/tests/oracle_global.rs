@@ -57,6 +57,52 @@ fn global_adapter_round_trips_the_world() {
     }
 }
 
+fn run_with_connection(s: &GlobalScenario, connected: &dyn Fn(&str, &str) -> bool) -> Json {
+    use engine::processor::global::{run_with_terminal_connection, GlobalCtx};
+
+    let mut w = s.world().unwrap();
+    let ctx = GlobalCtx { time: s.game_time, vnow: s.clock.at(s.game_time), hooks: &Default::default(), order_override: None };
+    run_with_terminal_connection(&mut w, &ctx, connected);
+    let activated = w.active.take();
+    s.outcome(&w, &activated)
+}
+
+#[test]
+fn terminal_connection_controls_sends_and_queued_deals() {
+    let cases = cases("global");
+    for (name, destination) in [
+        ("terminal send: energy with distance fee, description escaped", "W5N1"),
+        ("deal: buying from a sell order through terminals", "W3N3"),
+    ] {
+        let case = cases.iter().find(|c| c.name == name).unwrap();
+        let s = GlobalScenario::from_json(&case.scenario).unwrap();
+        let allowed = run_with_connection(&s, &|from, to| from == "W1N1" && to == destination);
+        assert_eq!(first_diff(case.result.get("outcome").unwrap(), &allowed), None, "{name}");
+
+        // A refused transfer consumes the intent and leaves the rest of these worlds unchanged
+        let mut refused = s.outcome(&s.world().unwrap(), &[]);
+        *refused.get_mut("users.intents").unwrap() = Json::Arr(vec![]);
+        if let Some(Json::Arr(objects)) = refused.get_mut("rooms.objects") {
+            if let Some(send) = objects[0].get_mut("send") {
+                *send = Json::Null;
+            }
+        }
+        assert_eq!(first_diff(&refused, &run_with_connection(&s, &|_, _| false)), None, "{name}");
+    }
+}
+
+#[test]
+fn intershard_deals_bypass_terminal_connection() {
+    let input = r#"{"kind":"global","worldSeed":"0x1","clock":{"baseMs":0,"baseTick":0,"nominalTickMs":1000},"gameTime":5,
+        "db":{"users":[{"_id":"u1","money":0,"resources":{"pixel":1}},{"_id":"u2","money":1000}],
+              "market.orders":[{"_id":"o","user":"u1","type":"sell","resourceType":"pixel","amount":1,"remainingAmount":1,"price":1000,"active":true,"createdTimestamp":0}],
+              "users.intents":[{"user":"u2","intents":{"deal":[{"orderId":"o","amount":1}]}}]}}"#;
+    let s = GlobalScenario::from_json(&Json::parse(input).unwrap()).unwrap();
+    let outcome = run_with_connection(&s, &|_, _| panic!("a direct deal has no terminals"));
+    assert_eq!(outcome.get("users.resources").unwrap().as_array().unwrap().len(), 2);
+    assert_eq!(outcome, s.run().unwrap());
+}
+
 #[test]
 fn global_oracle() {
     check_all("global", replay);

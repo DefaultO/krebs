@@ -75,6 +75,11 @@ fn cooldown_of(t: &V, game_time: f64) -> f64 {
 /// market.js:15 executeTransfer; `true` only when the transfer happened.
 fn execute_transfer(s: &mut Scope, from: &O, to: &O, rt: &V, amount: V, fee_t: &O, additional: Vec<(&'static str, V)>) -> bool {
     let (fv, tv, feev) = (ov(from), ov(to), ov(fee_t));
+    let from_room = to_js_string(&g(&fv, atom!("room")));
+    let to_room = to_js_string(&g(&tv, atom!("room")));
+    if !(s.terminal_connection)(&from_room, &to_room) {
+        return false;
+    }
     let mut amount = amount;
     if truthy(&g(&fv, atom!("user"))) {
         let store = g(&fv, atom!("store"));
@@ -91,7 +96,7 @@ fn execute_transfer(s: &mut Scope, from: &O, to: &O, rt: &V, amount: V, fee_t: &
         return false;
     }
 
-    let range = calc_rooms_distance(&to_js_string(&g(&fv, atom!("room"))), &to_js_string(&g(&tv, atom!("room"))), false, s.world_size);
+    let range = calc_rooms_distance(&from_room, &to_room, false, s.world_size);
     let mut transfer_cost = calc_terminal_energy_cost(n(&amount), range);
     if let Some(m) = operate_terminal(&feev, s.game_time) {
         transfer_cost = (transfer_cost * m).ceil();
