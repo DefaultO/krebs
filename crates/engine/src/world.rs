@@ -331,6 +331,7 @@ fn loki_gt(v: Option<&Val>, now: f64) -> bool {
 }
 
 /// One room at the end of some tick. Immutable; replaced, never mutated.
+#[derive(Clone)]
 pub struct RoomSnapshot {
     /// `rooms` doc (= processor roomInfo).
     pub info: Arc<Obj>,
@@ -1172,7 +1173,7 @@ impl World {
             mods: Arc::new([]),
             view_rooms: Default::default(),
         };
-        w.reindex();
+        w.rebuild_indexes(false);
         w
     }
 
@@ -1212,10 +1213,26 @@ impl World {
 
     /// Rebuilds `user_ids`, `usernames` (`usernameLower`) and `index` from rooms and users.
     pub fn reindex(&mut self) {
+        self.rebuild_indexes(true);
+    }
+
+    fn rebuild_indexes(&mut self, refresh_rooms: bool) {
         let mut ids: UserIds = self.users.iter().enumerate().map(|(i, u)| (u.id, i as UserIdx)).collect();
         // Removed slots keep their UserIdx but cannot own indexed objects or flags, even after a fork
         for user in self.users.iter().filter(|u| crate::loki::is_removed_user(u)) {
             ids.remove(&user.id);
+        }
+        // A stored creep or controller sign can arrive before its user. New worlds already
+        // have room snapshots derived for their initial user table
+        if refresh_rooms && ids != *self.user_ids {
+            for room in &mut self.rooms {
+                let derived = derive_room(&room.objects, &ids);
+                if derived.user_refs != &*room.user_refs || derived.presence != &*room.presence {
+                    let room = Arc::make_mut(room);
+                    room.user_refs = derived.user_refs.into();
+                    room.presence = derived.presence.into();
+                }
+            }
         }
         self.user_ids = Arc::new(ids);
         self.usernames = Arc::new(
@@ -1501,6 +1518,40 @@ mod tests {
         assert!(!a.contains(5) && a.list().is_empty());
         a.insert(5);
         assert_eq!(a.take(), vec![5]);
+    }
+
+    #[test]
+    fn adding_a_user_resolves_existing_room_references() {
+        use crate::coll::{write, Write};
+
+        let names = ["W1N1", "W2N1", "W3N1"];
+        let objects = [
+            r#"{"_id":"c","type":"creep","user":"b","room":"W1N1"}"#,
+            r#"{"_id":"r","type":"controller","sign":{"user":"b"},"room":"W2N1"}"#,
+            r#"{"_id":"s","type":"source","room":"W3N1"}"#,
+        ];
+        let rooms = objects.iter().enumerate().map(|(i, data)| {
+            let doc = Doc::new(i as u64 + 1, obj(&Json::parse(data).unwrap()));
+            room(Obj::new(), vec![doc], vec![], &UserIds::default())
+        }).collect();
+        let terrain = TerrainStore::new(vec![RoomTerrain::default(); names.len()]);
+        let mut w = World::new(1, clock(), policy::Compat::new(policy::Profile::Private), meta_of(&names), terrain, rooms, vec![]);
+        let before = w.view();
+        write(&mut w, "users", vec![Write::Insert((*test_user("b", 4).doc).clone())]).unwrap();
+        let u = w.user_ids[&Id::new("b").unwrap()];
+        assert_eq!(w.index.objects[&Id::new("c").unwrap()].owner, Some(u));
+        assert_eq!(&*w.rooms[0].user_refs, &[u]);
+        assert_eq!(&*w.rooms[1].user_refs, &[u]);
+        assert_eq!(w.index.presence[u as usize][&0].vision, 1);
+        assert!(!w.index.presence[u as usize].contains_key(&1));
+        assert!(before.rooms[0].user_refs.is_empty());
+        assert!(Arc::ptr_eq(&w.rooms[2], &before.rooms[2]));
+
+        let live = w.view();
+        write(&mut w, "users", vec![Write::Remove("b".into())]).unwrap();
+        assert!(w.rooms[0].user_refs.is_empty() && w.rooms[1].user_refs.is_empty());
+        assert!(w.index.presence[u as usize].is_empty());
+        assert_eq!(live.presence[u as usize][&0].vision, 1);
     }
 
     /// Random worlds and random snapshot replacements (docs removed, re-owned, added, moved between rooms with
