@@ -136,6 +136,10 @@ pub fn build_input(w: &World, job: &RunJob) -> RunInput {
         m.push_str(pc.json());
     });
     m.push_str("},\"users\":{");
+    // A room can still reference a removed user's slot until its next refresh
+    if w.user_ids.len() != w.users.len() {
+        user_set.retain(|&u| !crate::loki::is_removed_user(&w.users[u as usize]));
+    }
     list(&mut m, user_set.iter().map(|&u| &w.users[u as usize]), |m, u| {
         quote_ascii(m, u.id.as_str());
         m.push(':');
@@ -509,6 +513,29 @@ mod tests {
     fn js_order(mut keys: Vec<String>) -> Vec<String> {
         keys.sort_by_key(|k| array_index(k).map_or((1, 0), |i| (0, i)));
         keys
+    }
+
+    #[test]
+    fn visible_users_exclude_removed_owners() {
+        use crate::coll::{write, Write};
+
+        let mut w = world_from(&Json::parse(r#"{"env":{"gameTime":1000},"collections":{
+            "users":[{"_id":"a"},{"_id":"b"},{"_id":"c"},{"_id":"d"}],
+            "rooms":[{"_id":"W1N1"}],
+            "rooms.objects":[
+                {"_id":"r","type":"controller","room":"W1N1","user":"a"},
+                {"_id":"x","type":"creep","room":"W1N1","user":"b"},
+                {"_id":"y","type":"creep","room":"W1N1","user":"c"}
+            ]
+        }}"#).unwrap());
+        let visible = |w: &World| {
+            let input = build_input(w, &RunJob { user: 0, expected_ms: 0.0, limit: 0.0, tick_limit: 0.0, bucket: 0.0 });
+            keys(Json::parse(&input.meta).unwrap().get("users"))
+        };
+        assert_eq!(visible(&w), ["a", "b", "c"]);
+        write(&mut w, "users", vec![Write::Remove("b".into())]).unwrap();
+        assert_eq!(visible(&w), ["a", "c"]);
+        assert_eq!(visible(&w.fork()), ["a", "c"]);
     }
 
     /// Official data.js over Loki vs build_input + the documented JS assembly (§6.6): every order the runtime
