@@ -186,15 +186,7 @@ fn users(w: &mut World, ops: Vec<DbOp>) {
             _ => {}
         }
     }
-    // ids and usernames (a removed user leaves both maps)
     w.reindex();
-    let removed: Vec<Id> = w.users.iter().filter(|u| is_removed_user(u)).map(|u| u.id).collect();
-    if !removed.is_empty() {
-        let ids = Arc::make_mut(&mut w.user_ids);
-        for id in &removed {
-            ids.remove(id);
-        }
-    }
 }
 
 /// users.code / users.console / users.notifications / users.messages: per-user lists, found by `_id` (replace,
