@@ -31,9 +31,8 @@
 //                     last run that returned). After a run whose Memory the host did not commit (total error,
 //                     clone failure, Memory over 2 MiB) the host passes the stored string again.
 //     segments        {id: string} of the active segments ({} or undefined when none)
-//     foreignSegment  {username, id, data} or undefined. The `data` key is always present; its value is undefined
-//                     for a public segment that was never written (vanilla's env.hget answer, which the storage
-//                     RPC drops; fixtures omit it).
+//     foreignSegment  {username, id, data} for a stored public segment. For an unwritten public segment,
+//                     meta.segments.foreign holds the username and id and the driver sets data to undefined
 //     modules         {name: string | Uint8Array} when the code version changed (always on a new VM), else
 //                     undefined (the VM keeps the last set)
 //     plans           doc reuse (J11, runtime doc_reuse.rs): JSON [generation, [blob index, rooms doc, ops, changed
@@ -359,6 +358,11 @@
             }
             if (segments) data.memorySegments = segments;
             if (foreignSegment) data.foreignMemorySegment = foreignSegment;
+            else if (meta.segments && meta.segments.foreign) {
+                // Public but never written: the driver still exposes an enumerable data key
+                var published = meta.segments.foreign;
+                data.foreignMemorySegment = {username: published.username, id: published.id, data: undefined};
+            }
 
             natives.mark(0);
             var run = start(data);

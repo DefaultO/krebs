@@ -365,6 +365,43 @@ fn a_flipped_enumerable_bit_leaves_the_list() {
     assert!(lines[1].contains("sources 2") && lines[1].contains("toLocaleString@5,5:7"), "{lines:?}");
 }
 
+#[test]
+fn a_public_unwritten_segment_has_an_enumerable_undefined_data_key() {
+    let dir = Dir::new("foreign-segment");
+    let reader = r#"
+        module.exports.loop = function () {
+            const f = RawMemory.foreignSegment;
+            if (f) {
+                console.log('probe', f.username, f.id, Object.keys(f).join(','), Object.getPrototypeOf(f) === null,
+                            f.data === undefined ? 'unwritten' : JSON.stringify(f.data));
+            } else {
+                console.log('probe', 'foreignSegment' in RawMemory ? 'unexpected' : 'absent');
+            }
+            RawMemory.setActiveForeignSegment('u2', Game.time - 1000 + 7);
+        };
+    "#;
+    let file = scenario(&dir.0, reader, &[]);
+    let publisher = r#"
+        module.exports.loop = function () {
+            RawMemory.setPublicSegments([7, 8, 9]);
+            RawMemory.segments[8] = 'stored';
+            RawMemory.segments[9] = '';
+            RawMemory.segments[10] = 'private';
+        };
+    "#;
+    std::fs::write(dir.0.join("idle/main.js"), publisher).unwrap();
+    for on in [false, true] {
+        let lines = bench(&dir.0, on, 5, &["--scenario", &file]);
+        assert_eq!(lines, [
+            "absent",
+            "u2 7 username,id,data true unwritten",
+            r#"u2 8 username,id,data true "stored""#,
+            r#"u2 9 username,id,data true """#,
+            "absent",
+        ]);
+    }
+}
+
 const PROTO_SETTER_IN_LOOP: [&str; 6] = ["2 3000", "0 0 false", "3 3000", "4 3000", "5 3000", "6 3000"];
 const PROXY_REPLACED: [&str; 5] = ["1 1 1", "2 2 1", "3 3 1", "4 4 1", "5 5 1"];
 const PROTO_SETTER_IN_SETUP: [&str; 9] = ["1 undefined 1", "2 0 1", "3 7 1", "4 0 1", "5 7 1", "6 0 1", "7 7 1", "8 0 1", "9 7 1"];
