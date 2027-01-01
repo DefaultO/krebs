@@ -722,8 +722,9 @@ fn thousand_isolates() {
     // The runner default (D3): physical cores. Saturating every logical CPU also starves the watchdog
     // the deadline tests running alongside depend on.
     let threads = util::sys::physical_cores();
-    let pool = util::pool::Pool::new(threads);
+    // Initialize V8 before creating the workers that enter it, including when this test runs alone
     let rt = new_runtime(config(256, 5000, Meter::Thread));
+    let pool = util::pool::Pool::new(threads);
     let run = |user: usize| Run::new(1000 + user as UserIdx, "module.exports.loop = function () {};");
     // The process's own start: the first VMs cost about 33 MB more than the rest, for V8 and the threads. Counted here it
     // adds 0.03 MB to every VM, which took a build at 4.97 MB a VM over the limit on some runs.
