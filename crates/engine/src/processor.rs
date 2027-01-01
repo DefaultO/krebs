@@ -3347,6 +3347,28 @@ pub(crate) mod tests {
         assert_eq!(field(2, atom!("count")), Val::Str("41".into()), "$inc is `(doc.count || 0) + 1`");
     }
 
+    #[test]
+    fn moving_within_a_room_keeps_the_published_presence_map() {
+        let f = Fixture::new();
+        let mut w = test_world(&f, vec![snapshot(&[creep("c1", 10, 10, &["move"], "{}", 0, "")])]);
+        let init = f.run(&w.rooms[0], intents(&[]));
+        install(&mut w, vec![init]);
+        let view = w.view();
+        let old = &view.presence[U1 as usize];
+        assert_eq!(old[&0].vision, 1);
+
+        let moved = f.run(&w.rooms[0], intents(&[(U1, &[("c1", r#"{"move":{"direction":3}}"#)])]));
+        install(&mut w, vec![moved]);
+        assert_eq!(w.rooms[0].objects[0].obj.get(atom!("x")).and_then(Val::as_f64), Some(11.0));
+        assert!(Arc::ptr_eq(old, &w.index.presence[U1 as usize]));
+
+        w.set_room(0, view.rooms[0].clone());
+        assert!(Arc::ptr_eq(old, &w.index.presence[U1 as usize]));
+        w.set_room(0, Arc::new(snapshot(&[])));
+        assert!(!w.index.presence[U1 as usize].contains_key(&0));
+        assert_eq!(old[&0].vision, 1);
+    }
+
     /// P4: insert ids/seq, user ops, notifications, index upkeep.
     #[test]
     fn install_applies_results() {
@@ -3376,28 +3398,6 @@ pub(crate) mod tests {
         assert_eq!(n[0].get(atom!("message")).and_then(Val::as_str), Some("hello"));
         assert_eq!(n[0].get(atom!("count")).and_then(Val::as_f64), Some(1.0));
         assert_eq!(w.index.presence[U1 as usize].get(&0).map(|p| p.objects), Some(1), "the drop is ownerless; c1 counts");
-    }
-
-    #[test]
-    fn moving_within_a_room_keeps_the_published_presence_map() {
-        let f = Fixture::new();
-        let mut w = test_world(&f, vec![snapshot(&[creep("c1", 10, 10, &["move"], "{}", 0, "")])]);
-        let init = f.run(&w.rooms[0], intents(&[]));
-        install(&mut w, vec![init]);
-        let view = w.view();
-        let old = &view.presence[U1 as usize];
-        assert_eq!(old[&0].vision, 1);
-
-        let moved = f.run(&w.rooms[0], intents(&[(U1, &[("c1", r#"{"move":{"direction":3}}"#)])]));
-        install(&mut w, vec![moved]);
-        assert_eq!(w.rooms[0].objects[0].obj.get(atom!("x")).and_then(Val::as_f64), Some(11.0));
-        assert!(Arc::ptr_eq(old, &w.index.presence[U1 as usize]));
-
-        w.set_room(0, view.rooms[0].clone());
-        assert!(Arc::ptr_eq(old, &w.index.presence[U1 as usize]));
-        w.set_room(0, Arc::new(snapshot(&[])));
-        assert!(!w.index.presence[U1 as usize].contains_key(&0));
-        assert_eq!(old[&0].vision, 1);
     }
 
     /// P4 applies the index changes `process_room` worked out in P3 exactly as its own merge would: a changed owner,
