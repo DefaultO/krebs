@@ -207,9 +207,14 @@ impl TerrainStore {
     /// Vanilla stores only the non-zero sides, for accessible rooms only; that filter is the reader's.
     pub fn exit_counts(&self, r: RoomIdx) -> [u8; 4] {
         *self.exits[r as usize].get_or_init(|| {
-            let t = self.raw(r);
-            let count = |f: &dyn Fn(usize) -> usize| (0..50).filter(|&i| t[f(i)] == 0).count() as u8;
-            [count(&|i| i), count(&|i| i * 50 + 49), count(&|i| 49 * 50 + i), count(&|i| i * 50)]
+            if self.walled.get(r as usize) == Some(&true) {
+                return [0; 4];
+            }
+            let t = self.get(r);
+            fn count(edge: impl Fn(u8) -> u8) -> u8 {
+                (0..50).map(|i| (edge(i) == 0) as u8).sum()
+            }
+            [count(|i| t.raw(i, 0)), count(|i| t.raw(49, i)), count(|i| t.raw(i, 49)), count(|i| t.raw(0, i))]
         })
     }
 
@@ -1409,6 +1414,22 @@ mod tests {
             assert_eq!(store.raw(0), &store.get(0).raw_buffer());
         }
         assert_eq!(TerrainStore::new(vec![RoomTerrain::default(); 3]).heap_mb(), 7500.0 / 1048576.0);
+    }
+
+    #[test]
+    fn exit_counts_follow_blob_without_unpacking() {
+        let meta = meta_of(&["W1N1"]);
+        let mut terrain = RoomTerrain::default();
+        terrain.set_raw(0, 0, 2);
+        terrain.set_raw(1, 0, 3);
+        let mut store = TerrainStore::new(vec![terrain]);
+        assert_eq!(store.exit_counts(0), [48, 50, 50, 49]);
+        assert!(store.raw[0].get().is_none());
+        store.set_blob(&meta, &[0]);
+        assert_eq!(store.exit_counts(0), [0; 4]);
+        store.set_blob(&meta, &[]);
+        assert_eq!(store.exit_counts(0), [48, 50, 50, 49]);
+        assert!(store.raw[0].get().is_none());
     }
 
     /// The blob view = cli/map.js updateTerrainData: out-of-borders rooms walled, the outer ring added, and the
