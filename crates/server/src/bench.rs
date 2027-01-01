@@ -36,7 +36,7 @@ use util::json::Json;
 const M1_BOT: &str = include_str!("../../../tools/bots/m1/main.js");
 
 fn obj(j: Json) -> Obj {
-    match Val::from_json(&j) {
+    match Val::from_trusted_json(&j) {
         Val::Obj(o) => o,
         _ => unreachable!(),
     }
@@ -641,6 +641,26 @@ mod tests {
         }
         assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(super::base64(b"fo"), "Zm8=");
+    }
+
+    #[test]
+    fn bench_keeps_long_escaped_module_names() {
+        use super::{Json, Val};
+
+        let dir = std::env::temp_dir().join(format!("krebs-bench-bot-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        // Escaping the dots expands an 87-byte file stem to a 259-byte document key
+        let name = format!("{}z", "a.".repeat(43));
+        let source = "module.exports = 42;";
+        std::fs::write(dir.join("main.js"), format!("module.exports.loop = () => require('{name}');")).unwrap();
+        std::fs::write(dir.join(format!("{name}.js")), source).unwrap();
+        let modules = super::load_bot(dir.to_str().unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let branch = super::obj(Json::Obj(vec![("modules".into(), modules)]));
+        let stored = Val::Obj(branch).to_json();
+        let key = format!("{}z", "a$DOT$".repeat(43));
+        assert_eq!(stored.get("modules").unwrap().get(&key).and_then(Json::as_str), Some(source));
     }
 
     #[test]
