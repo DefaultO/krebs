@@ -20,6 +20,10 @@ pub trait WorldAccess: Sync {
     fn room_name(&self, r: RoomIdx) -> &str;
     /// Row-major terrain codes (bit 1 wall, bit 2 swamp).
     fn terrain(&self, r: RoomIdx) -> &[u8; 2500];
+    /// Terrain by exact blob name, including any padding without a room index
+    fn terrain_by_name(&self, name: &str) -> Option<&[u8; 2500]> {
+        self.room_by_name(name).filter(|&r| self.room_name(r) == name).map(|r| self.terrain(r))
+    }
     /// mapgrid.js plain-tile counts on the t/r/b/l edges.
     fn exit_counts(&self, r: RoomIdx) -> [u8; 4];
     fn accessible(&self, r: RoomIdx) -> bool;
@@ -50,6 +54,9 @@ impl WorldAccess for World {
     }
     fn terrain(&self, r: RoomIdx) -> &[u8; 2500] {
         self.terrain.raw(r)
+    }
+    fn terrain_by_name(&self, name: &str) -> Option<&[u8; 2500]> {
+        self.meta.by_name(name).map(|r| self.terrain.raw(r)).or_else(|| self.terrain.blob_only(name))
     }
     fn exit_counts(&self, r: RoomIdx) -> [u8; 4] {
         self.terrain.exit_counts(r)
@@ -123,8 +130,9 @@ fn room_exact(scope: &mut v8::PinScope, v: v8::Local<v8::Value>) -> Option<RoomI
 /// `terrain(roomName)` → fresh `Uint8Array(2500)` | undefined (J1: each VM caches its own copy). Not
 /// counted per copy: the VM was charged the whole terrain at creation (host.rs `create_vm`).
 fn terrain(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
-    let Some(r) = room_exact(scope, args.get(0)) else { return };
-    let Some(bytes) = with_run(|ctx| ctx.world().terrain(r).to_vec()) else { return };
+    let Some(name) = args.get(0).to_string(scope) else { return };
+    let name = name.to_rust_string_lossy(scope);
+    let Some(bytes) = with_run(|ctx| ctx.world().terrain_by_name(&name).map(|t| t.to_vec())).flatten() else { return };
     let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
     let buf = v8::ArrayBuffer::with_backing_store(scope, &store);
     if let Some(a) = v8::Uint8Array::new(scope, buf, 0, 2500) {
@@ -259,7 +267,12 @@ fn search(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
     let undefined: v8::Local<v8::Value> = v8::undefined(scope).into();
     let mut pf = PATH_FINDERS.with(|p| p.borrow_mut().pop()).unwrap_or_default();
     SEARCHES.set(SEARCHES.get() + 1);
-    let terrain = |r: RoomXY| world.room_by_xy(r.x, r.y).map(|i| world.terrain(i));
+    let terrain = |r: RoomXY| {
+        world
+            .room_by_xy(r.x, r.y)
+            .map(|i| world.terrain(i))
+            .or_else(|| world.terrain_by_name(&engine::room_name::RoomXY::new(r.x, r.y).to_string()))
+    };
     // CHITIN_PF_RECORD (pf_record.rs): what the callback returned for each room, in call order.
     let (recording, mut calls) = (crate::pf_record::enabled(), Vec::new());
     let result = pf.search(origin, &goals, &opts, terrain, |r| {
