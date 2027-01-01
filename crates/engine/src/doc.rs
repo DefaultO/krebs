@@ -381,7 +381,7 @@ pub(crate) fn write_val(out: &mut String, v: &Val, ascii: bool) {
     }
 }
 
-fn write_obj(out: &mut String, o: &Obj, ascii: bool) {
+pub(crate) fn write_obj(out: &mut String, o: &Obj, ascii: bool) {
     out.push('{');
     for (i, (k, x)) in o.iter().enumerate() {
         if i > 0 {
