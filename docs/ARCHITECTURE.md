@@ -1749,8 +1749,13 @@ subset incl. `$ne: null`, over WorldView reads + Commands; `storage.env.get/set`
   `E` the env keys import reads (with `chitin`: seed, clock, idCounter, nextSeq, profile, mods), `K` one user's
   `memory:`/`memorySegments:`/`publicMemorySegments:`, `T` terrain (625 B packed per room), `C` one Loki collection
   as `(loki, doc)*`. Values are tagged binary (zigzag varint integers, raw f64, length-prefixed UTF-8), object keys
-  numbered per section. Loading decodes into the Loki `Db` shape and builds through `loki::build`, so the store and
-  `db.json` resume identically. Derived env keys (terrainData, accessibleRooms, roomStatusData) are not stored.
+  numbered per section. Loading decodes into the Loki `Db` shape and builds through `loki::build`.
+  Derived env keys (terrainData, accessibleRooms, roomStatusData) are not stored.
+  When Memory or a segment contains an unpaired surrogate, `K` also stores `memorySegments:<user>.chitinUtf16`.
+  Each affected field (`memory` or a segment number) records the original units at all U+FFFD positions,
+  including literal U+FFFD, as base64 of little-endian u16s. Older readers ignore this field and see U+FFFD.
+  Saving with those readers discards the recovery data. Earlier losses cannot be recovered.
+  Loki JSON import still replaces unpaired surrogates.
   Measured on 20×20 sectors (40 804 rooms, 135k objects, 300 bots): 0.24 s / 37.5 MB / 0.36 s load, against
   4.7 s + write / 154 MB / 0.9 s load for the db.json checkpoint it replaced (`crates/engine/tests/persist_bench.rs`).
   *(not built: per-sector segments rewritten on pointer change, a per-tick change log. Bot Memory churn makes a
