@@ -447,6 +447,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_checkpoint_keeps_unpaired_utf16_units() {
+        use util::jsstr::JsStr;
+        let opts = ImportOpts { seed: 1, profile: Profile::Private, now_ms: 1, nominal_tick_ms: 1000 };
+        let seed = r#"{"collections":[{"name":"users","data":[{"_id":"u"}]}]}"#;
+        let (mut w, _) = loki::import(seed, &opts).unwrap();
+        let round_trip = |w: &World| {
+            let mut bytes = Vec::new();
+            encode(&w.view(), opts.profile, &mut bytes).unwrap();
+            let (loaded, _) = decode(&bytes, &opts).unwrap();
+            assert_eq!(loaded.users[0].memory, w.users[0].memory);
+            assert_eq!(loaded.users[0].segments, w.users[0].segments);
+        };
+        Arc::get_mut(&mut w.users[0]).unwrap().memory = JsStr::Utf16([0xfffd, 0xd800, 34, 0xdc00, 0xd800, 0xdc00].into());
+        round_trip(&w);
+        let u = Arc::get_mut(&mut w.users[0]).unwrap();
+        let segments = Arc::make_mut(&mut u.segments);
+        segments.insert(7, JsStr::Utf16([0xdc01, 0xfffd, 0xd801].into()));
+        segments.insert(8, JsStr::Utf16([0xfffd, 0xd800, 0xdc00].into()));
+        round_trip(&w);
+        Arc::get_mut(&mut w.users[0]).unwrap().memory = JsStr::default();
+        round_trip(&w);
+    }
+
+    #[test]
     fn values_round_trip() {
         let j = r#"{"a":null,"b":[true,false,0,-0,1,-1,1.5,9007199254740993,1e300,-123456789],"c":{"2":"x","1":"ü€"},"d":{"a":1}}"#;
         let Val::Obj(o) = Val::from_json(&util::json::Json::parse(j).unwrap()) else { panic!() };
