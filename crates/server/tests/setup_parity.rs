@@ -352,6 +352,42 @@ fn a_public_unwritten_segment_has_an_enumerable_undefined_data_key() {
     }
 }
 
+#[test]
+fn an_omitted_foreign_username_stays_undefined() {
+    let dir = Dir::new("foreign-username");
+    let db = r#"{"collections":[
+        {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{
+            "gameTime":1000,"publicMemorySegments:u2":"3,4","memorySegments:u2":{"3":"stored","5":"private"}}}]},
+        {"name":"users","data":[{"_id":"u2","username":"Bob","usernameLower":"bob"},
+            {"_id":"u1","username":"Alice","active":1,"cpu":100,"cpuAvailable":10000}]},
+        {"name":"users.code","data":[{"user":"u1","branch":"live","activeWorld":true,"modules":{"main":"BOT"}}]},
+        {"name":"rooms","data":[{"_id":"W1N1","status":"normal"}]},
+        {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+        {"name":"rooms.objects","data":[
+            {"_id":"c1","room":"W1N1","type":"controller","x":20,"y":20,"user":"u1","level":1,"downgradeTime":20000}]}
+    ]}"#;
+    let bot = "let n = 0; module.exports.loop = () => {\
+        const f = RawMemory.foreignSegment;\
+        if (f) console.log('probe', Object.keys(f).join(','), f.username === undefined ? 'unnamed' : f.username, f.id, String(f.data));\
+        else console.log('probe', 'foreignSegment' in RawMemory ? 'unexpected' : 'absent');\
+        if (n < 3) RawMemory.setActiveForeignSegment(undefined, 3 + n);\
+        else RawMemory.setActiveForeignSegment(n === 3 ? 'Bob' : null, 3);\
+        ++n;\
+    };";
+    std::fs::write(dir.0.join("db.json"), db.replace("PLAIN", &"0".repeat(2500)).replace("BOT", bot)).unwrap();
+    for on in [false, true] {
+        let lines = bench(&dir.0, on, 6, &["--load", "."]);
+        assert_eq!(lines, [
+            "absent",
+            "username,id,data unnamed 3 stored",
+            "username,id,data unnamed 4 undefined",
+            "absent",
+            "username,id,data Bob 3 stored",
+            "absent",
+        ]);
+    }
+}
+
 const PROTO_SETTER_IN_LOOP: [&str; 6] = ["2 3000", "0 0 false", "3 3000", "4 3000", "5 3000", "6 3000"];
 const PROXY_REPLACED: [&str; 5] = ["1 1 1", "2 2 1", "3 3 1", "4 4 1", "5 5 1"];
 const PROTO_SETTER_IN_SETUP: [&str; 9] = ["1 undefined 1", "2 0 1", "3 7 1", "4 0 1", "5 7 1", "6 0 1", "7 7 1", "8 0 1", "9 7 1"];

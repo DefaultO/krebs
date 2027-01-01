@@ -357,11 +357,19 @@
                 objectList = listedRooms = null;
             }
             if (segments) data.memorySegments = segments;
-            if (foreignSegment) data.foreignMemorySegment = foreignSegment;
-            else if (meta.segments && meta.segments.foreign) {
+            if (!foreignSegment && meta.segments && meta.segments.foreign) {
                 // Public but never written: the driver still exposes an enumerable data key
                 var published = meta.segments.foreign;
-                data.foreignMemorySegment = {username: published.username, id: published.id, data: undefined};
+                foreignSegment = {username: published.username, id: published.id, data: undefined};
+            }
+            if (foreignSegment) {
+                // Only the original request distinguishes an omitted username from the string and JSON defaults
+                var foreignName = ownDesc(foreignSegment, 'username');
+                if (foreignName && (foreignName.value === '' || foreignName.value === null)) {
+                    var request = ownDesc(meta.user, 'activeForeignSegment');
+                    if (request && request.value && !ownDesc(request.value, 'username')) foreignSegment.username = undefined;
+                }
+                data.foreignMemorySegment = foreignSegment;
             }
 
             natives.mark(0);
