@@ -29,8 +29,8 @@ const USAGE: &str = "usage:
   krebs serve [--host H] [--port P] [--tick-rate MS]                      run the server
   krebs user add <name> --password P --email E [--server HOST:PORT]       register on a running server
   krebs import <db.json> [--force] | krebs export <db.json>               official Loki db.json in or out
-  krebs bench [--bots N] [--world WxH] [--ticks T] [--bot main.js|dir] [--max-memory-mb M] [--scenario F [--tile N] | --load D] [--save D] [--console] [--p3-repeat N]
-                                                                          N bots on a generated world, timed
+  krebs bench [--bots N] [--world WxH] [--ticks T] [--max-memory-mb M] [--bot main.js|dir | --scenario F [--tile N] | --load D] [--save D] [--console] [--p3-repeat N]
+                                                                          time generated bots, a scenario or a checkpoint
 common flags: --config <krebs.json> --data <dir> --mods history,…";
 
 /// Not for people: `start::tell_in_a_new_window` runs this program with it, and the text to show.
