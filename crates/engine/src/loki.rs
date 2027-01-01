@@ -638,15 +638,14 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
     }
     w.active = active;
     let mut ids = IdGen::new(seed, profile);
-    match meta_val("idCounter").and_then(|v| v.as_f64()) {
-        Some(c) => ids.set_counter(c as u64),
-        None => {
-            for (_, docs) in &db.colls {
-                for (_, d) in docs {
-                    if let Some(id) = str_of(d, "_id").and_then(Id::new) {
-                        ids.mark_imported(id);
-                    }
-                }
+    if let Some(c) = meta_val("idCounter").and_then(|v| v.as_f64()) {
+        ids.set_counter(c as u64);
+    }
+    // A checkpoint can contain imported ids that the generator has yet to reach
+    for (_, docs) in &db.colls {
+        for (_, d) in docs {
+            if let Some(id) = str_of(d, "_id").and_then(Id::new) {
+                ids.mark_imported(id);
             }
         }
     }
