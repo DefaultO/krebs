@@ -263,6 +263,12 @@ impl AccessSnapshot {
     /// `openTime` `$gt now`, or `status === 'out of borders'`), classified by the JS `>` chain; an
     /// out-of-borders room is closed with timestamp `Infinity` (`None`, JSON `null`).
     pub fn build(meta: &RoomsMeta, rooms: &[Arc<RoomSnapshot>], now: i64, version: u64) -> AccessSnapshot {
+        Self::build_with_pending_open(meta, rooms, now, version).0
+    }
+
+    /// Also report a room still waiting at exactly openTime, when neither strict comparison includes it
+    pub fn build_with_pending_open(meta: &RoomsMeta, rooms: &[Arc<RoomSnapshot>], now: i64, version: u64) -> (AccessSnapshot, bool) {
+        let mut pending = false;
         let now_f = now as f64;
         let mut accessible = vec![0u64; rooms.len().div_ceil(64)];
         let mut status = HashMap::new();
@@ -276,6 +282,8 @@ impl AccessSnapshot {
             let open_time = field(crate::atom!("openTime"));
             if room_accessible(info, now) {
                 accessible[r / 64] |= 1 << (r % 64);
+            } else if !pending && open_time.is_some() && status_is("normal") && js_number(open_time) == now_f {
+                pending = true;
             }
             let (novice, respawn) = (field(crate::atom!("novice")), field(crate::atom!("respawnArea")));
             if loki_gt(novice, now_f) || loki_gt(respawn, now_f) || loki_gt(open_time, now_f) || status_is("out of borders") {
@@ -291,7 +299,7 @@ impl AccessSnapshot {
                 status.insert(r as RoomIdx, entry);
             }
         }
-        AccessSnapshot { version, accessible, status }
+        (AccessSnapshot { version, accessible, status }, pending)
     }
 
     /// Note: the snapshot is taken at vclock(T+1) on a 21-tick cadence; the global stage uses `room_accessible`
