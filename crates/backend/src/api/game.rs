@@ -119,7 +119,9 @@ fn check_game(w: &Wv, room: Option<&Json>) -> Result<RoomIdx, String> {
     }
     let info = &w.rooms[r as usize].info;
     let open_time = field(info, "openTime");
-    if str_field(info, "status") == Some("out of borders") || (truthy(open_time) && open_time.and_then(Val::as_f64).is_some_and(|t| t > w.vnow as f64)) {
+    if str_field(info, "status") == Some("out of borders")
+        || (truthy(open_time) && open_time.is_some_and(|t| engine::live::to_number(&engine::live::from_val(t)) > w.vnow as f64))
+    {
         return Err("out of borders".into());
     }
     Ok(r)
@@ -1068,6 +1070,25 @@ mod tests {
             t.set_raw(x, y, c);
         }
         t
+    }
+
+    #[test]
+    fn room_actions_compare_string_open_time_with_the_game_clock() {
+        let (ctx, h) = fake::ctx(Some(fake::ALICE));
+        write(&ctx, |w| {
+            let mut info = (*w.rooms[1].info).clone();
+            set(&mut info, "openTime", s(&w.clock.at(w.time + 2).to_string()));
+            install_room(w, 1, w.rooms[1].objects.to_vec(), None, Some(Arc::new(info)));
+            Ok(())
+        }).unwrap();
+        let body = r#"{"room":"W2N1","x":18,"y":17,"structureType":"road"}"#;
+        // Each command advances the fake clock by one tick
+        let post = || fake::run(create_construction, &ctx, "POST", "/api/game/create-construction", body).1;
+        assert_eq!(err(&post()), Some("out of borders"));
+        assert!(post().get("_id").is_some());
+        drop(ctx);
+        let w = h.join().unwrap();
+        assert_eq!(w.rooms[1].objects.iter().filter(|d| d.kind() == "constructionSite" && at(&d.obj, 18.0, 17.0)).count(), 1);
     }
 
     #[test]
