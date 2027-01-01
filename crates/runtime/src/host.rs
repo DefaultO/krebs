@@ -24,7 +24,7 @@ use crate::doc_reuse::DocCache;
 use crate::ext::CodegenHook;
 use crate::marshal::{self, failed};
 use crate::natives::{self, with_run, RunCtx, RunGuard, VmFlags};
-use crate::natives_world::WorldAccess;
+use crate::natives_world::{GridAccess, WorldAccess};
 use crate::watchdog;
 use util::json::Json;
 use crate::{Bundle, Runtime};
@@ -310,7 +310,8 @@ const LOCK_BUFFERS: &str = r#"(function (G) {
 /// whole terrain buffer into every VM (`_setStaticTerrainData`, user-vm.js:81-84) through the limited
 /// allocator; with per-room copies (J1) its `staticTerrainDataSize` bytes are charged up front instead,
 /// for `externally_allocated_size` and the array buffer limit alike.
-fn create_vm(rt: &Runtime, terrain_mb: f64) -> Result<Vm, String> {
+fn create_vm(rt: &Runtime, world: &dyn WorldAccess) -> Result<Vm, String> {
+    let terrain_mb = world.terrain_heap_mb();
     let memory_mb = memory_limit_mb(rt.cfg.heap_mb, terrain_mb);
     // ivm `memory_limit` (bytes): the ENV-CODEGEN cap is a eighth of it.
     let heap_limit = memory_mb << 20;
@@ -322,6 +323,10 @@ fn create_vm(rt: &Runtime, terrain_mb: f64) -> Result<Vm, String> {
     iso.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
     iso.set_promise_reject_callback(natives::on_promise_reject);
     iso.set_modify_code_generation_from_strings_callback(natives::on_codegen);
+    // Vanilla builds the grid before player code, even if it first asks for exits many ticks later
+    if let Some(bits) = world.grid_access() {
+        iso.set_slot(GridAccess(bits.into()));
+    }
     let heap_initial = iso.get_heap_statistics().heap_size_limit();
     flags.created(&mut iso, heap_initial);
     let data = Arc::as_ptr(&flags) as *mut std::ffi::c_void;
@@ -358,7 +363,7 @@ fn create_vm(rt: &Runtime, terrain_mb: f64) -> Result<Vm, String> {
     let (context, tick) = booted?;
     let raw = raw_ptr(&mut iso);
     // SAFETY: everything attached to the isolate is Send: the callbacks are plain fns and their data is
-    // the VmFlags (atomics, an IsolateHandle), shared by the Vm and the isolate's allocator.
+    // the VmFlags (atomics, an IsolateHandle). The grid slot owns only a boxed slice of u64
     let iso = unsafe { iso.try_into_shared() }.map_err(|e| {
         let msg = e.to_string();
         drop(e.into_isolate());
@@ -494,7 +499,7 @@ pub(crate) fn run_in(rt: &Runtime, world: &dyn WorldAccess, input: RunInput, vms
         }
         None => {
             let t = Instant::now();
-            let v = create_vm(rt, world.terrain_heap_mb());
+            let v = create_vm(rt, world);
             crate::timing::add(1, t);
             match v {
                 Ok(v) => v,
