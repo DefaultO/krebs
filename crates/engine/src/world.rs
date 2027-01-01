@@ -1284,34 +1284,12 @@ fn drop_later(old: Vec<Arc<RoomSnapshot>>) {
 
 /// `Val::write_json` of an object without cloning it into a `Val` (ASCII, non-ASCII as `\uXXXX`).
 pub(crate) fn write_obj_ascii(out: &mut String, o: &Obj) {
-    out.push('{');
-    for (i, (k, v)) in o.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        quote_ascii(out, k.as_str());
-        out.push(':');
-        crate::doc::write_val(out, v, true);
-    }
-    out.push('}');
+    crate::doc::write_obj(out, o, true);
 }
 
 /// JSON.stringify of a string with non-ASCII as `\uXXXX` (UTF-16 units, lowercase hex), like `Doc::json`.
 pub(crate) fn quote_ascii(out: &mut String, s: &str) {
-    if s.is_ascii() {
-        return util::json::write_quoted(out, s);
-    }
-    let mut q = String::new();
-    util::json::write_quoted(&mut q, s);
-    for c in q.chars() {
-        if c.is_ascii() {
-            out.push(c);
-        } else {
-            for u in c.encode_utf16(&mut [0; 2]) {
-                out.push_str(&format!("\\u{u:04x}"));
-            }
-        }
-    }
+    crate::doc::write_str(out, s, true);
 }
 
 #[cfg(test)]
@@ -1376,6 +1354,15 @@ mod tests {
             let hand = RoomBlob::from_text(Arc::from(&b"{}"[..]));
             assert!(hand.is_text_only() && &**hand.text() == b"{}");
         }
+    }
+
+    #[test]
+    fn market_json_escapes_ids_and_keys_as_ascii() {
+        let order = Json::parse(r#"{"_id":"a\"\ud83d\ude00","active":true,"k\u00e9y":"\n","2":1}"#).unwrap();
+        let mut market = MarketState::empty();
+        market.orders = Arc::from([Doc::new(1, obj(&order))]);
+        let expected = r#"{"a\"\ud83d\ude00":{"2":1,"active":true,"k\u00e9y":"\n","id":"a\"\ud83d\ude00"}}"#;
+        assert_eq!(market.orders_json("all").as_deref(), Some(expected));
     }
 
     /// `exit_counts` = mapgrid.js `_buildGridData` (zero counts omitted there).
