@@ -5,7 +5,9 @@
 
 mod oracle_support;
 
+use engine::processor::global::{self, GlobalCtx};
 use engine::scenario::{first_diff, GlobalScenario, GLOBAL_COLLECTIONS};
+use engine::world::World;
 use oracle_support::{cases, check_all, fuzz, verdict, Case, Verdict};
 use util::json::Json;
 
@@ -57,14 +59,55 @@ fn global_adapter_round_trips_the_world() {
     }
 }
 
-fn run_with_connection(s: &GlobalScenario, connected: &dyn Fn(&str, &str) -> bool) -> Json {
-    use engine::processor::global::{run_with_terminal_connection, GlobalCtx};
-
+fn run_stage(s: &GlobalScenario, run: impl FnOnce(&mut World, &GlobalCtx)) -> Json {
     let mut w = s.world().unwrap();
     let ctx = GlobalCtx { time: s.game_time, vnow: s.clock.at(s.game_time), hooks: &Default::default(), order_override: None };
-    run_with_terminal_connection(&mut w, &ctx, connected);
+    run(&mut w, &ctx);
     let activated = w.active.take();
     s.outcome(&w, &activated)
+}
+
+fn run_with_connection(s: &GlobalScenario, connected: &dyn Fn(&str, &str) -> bool) -> Json {
+    run_stage(s, |w, ctx| global::run_with_terminal_connection(w, ctx, connected))
+}
+
+#[test]
+fn global_object_ops_follow_bulk_order() {
+    use engine::atom;
+    use engine::bulk::DbOp;
+
+    let cases = cases("global");
+    // Both terminal fixtures list term1 first. A deal adds stock to term2 first
+    for (name, expected) in [
+        ("terminal send: energy with distance fee, description escaped", &[("set", "term1"), ("set", "term2")][..]),
+        ("deal: buying from a sell order through terminals", &[("set", "term2"), ("set", "term1")][..]),
+        ("createOrder: fee charged, order and money history inserted", &[][..]),
+        ("global fuzz 31/5", &[("remove", "pc8"), ("set", "cree3"), ("set", "term2"), ("insert", "tombstone")][..]),
+    ] {
+        let case = cases.iter().find(|c| c.name == name).unwrap();
+        let s = GlobalScenario::from_json(&case.scenario).unwrap();
+        let mut observed = false;
+        let outcome = run_stage(&s, |w, ctx| {
+            global::run_with_object_ops(w, ctx, &|_, _| true, |ops| {
+                observed = true;
+                let writes: Vec<_> = ops
+                    .iter()
+                    .map(|op| match op {
+                        DbOp::Set(id, _) => ("set", id.as_str()),
+                        DbOp::Remove(id) => ("remove", id.as_str()),
+                        DbOp::Insert(doc) => {
+                            assert!(doc.get(atom!("_id")).is_none());
+                            ("insert", doc.get(atom!("type")).unwrap().as_str().unwrap())
+                        }
+                        _ => panic!("Unexpected operation {op:?} for {name}"),
+                    })
+                    .collect();
+                assert_eq!(writes, expected, "{name}");
+            });
+        });
+        assert!(observed, "{name}");
+        assert_eq!(first_diff(case.result.get("outcome").unwrap(), &outcome), None, "{name}");
+    }
 }
 
 #[test]
