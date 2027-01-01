@@ -182,6 +182,31 @@ fn on_the_world(name: &str, bot: &str, more: &[(&str, &str)], ticks: u32) -> (Ve
     (bench(&dir.0, false, ticks, &["--scenario", &file]), bench(&dir.0, true, ticks, &["--scenario", &file]))
 }
 
+#[test]
+fn boxed_raw_memory_keeps_identity_until_save() {
+    let bot = r#"
+        module.exports.loop = () => {
+            const i = Game.time - 1000;
+            if (i === 4) {
+                RawMemory._parsed = {toJSON() { return undefined; }};
+                RawMemory.segments[4] = 'discarded';
+                return;
+            }
+            if (i) console.log('probe', i, typeof RawMemory.get(), JSON.stringify(RawMemory.get()), RawMemory.segments[4]);
+            if (i > 3) return;
+            const value = i === 3 ? 'plain' : new String(i === 2 ? '' : 'boxed');
+            if (i === 0) value.toString = value.valueOf = () => { throw Error('coerced'); };
+            RawMemory.set(value);
+            if (RawMemory.get() !== value) throw Error('identity changed');
+            RawMemory.setActiveSegments([4]);
+            RawMemory.segments[4] = 'kept' + i;
+        };
+    "#;
+    let (off, on) = on_the_world("boxed-memory", bot, &[], 6);
+    assert_eq!(off, on);
+    assert_eq!(off, [r#"1 string "boxed" kept0"#, r#"2 string "boxed" kept1"#, r#"3 string "" kept2"#, r#"5 string "plain" kept3"#]);
+}
+
 /// First line that differs, with its neighbour's tag, instead of two walls of text.
 fn assert_same(off: &[String], on: &[String]) {
     for (a, b) in off.iter().zip(on) {
