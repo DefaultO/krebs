@@ -60,7 +60,18 @@ pub fn write(w: &mut World, coll: &str, writes: Vec<Write>) -> Result<Vec<Obj>, 
     let mut ops = Vec::with_capacity(writes.len());
     for wr in writes {
         ops.push(match wr {
-            Write::Replace(id, doc) => DbOp::Replace(Id::new(&id).ok_or("bad _id")?, doc),
+            Write::Replace(id, doc) => {
+                // Validate executable commands before reserving ids or applying any part of the batch
+                if coll == "users.console" {
+                    if str_of(&doc, "_id") != Some(id.as_ref()) {
+                        return Err("users.console: cannot change _id".into());
+                    }
+                    if user_of(w, &doc).is_none() {
+                        return Err("users.console: no live recipient".into());
+                    }
+                }
+                DbOp::Replace(Id::new(&id).ok_or("bad _id")?, doc)
+            }
             Write::Remove(id) => DbOp::Remove(Id::new(&id).ok_or("bad _id")?),
             Write::Insert(doc) => DbOp::Insert(doc),
         });
@@ -219,15 +230,28 @@ fn per_user(w: &mut World, coll: &str, ops: Vec<DbOp>) {
         _ => s.inbox = Arc::new(Inbox { notifications: s.inbox.notifications.clone(), messages: docs }),
     };
     let find = |w: &World, id: &Id| -> Option<(usize, usize)> {
-        w.users.iter().enumerate().find_map(|(u, s)| list(s).iter().position(|d| id_of(d).as_ref() == Some(id)).map(|i| (u, i)))
+        w.users.iter().enumerate().filter(|(_, s)| coll != "users.console" || !is_removed_user(s)).find_map(|(u, s)| {
+            list(s).iter().position(|d| id_of(d).as_ref() == Some(id)).map(|i| (u, i))
+        })
     };
     for op in ops {
         let (u, docs) = match op {
             DbOp::Replace(id, doc) => {
                 let Some((u, i)) = find(w, &id) else { continue };
                 let mut docs = list(&w.users[u]);
-                docs[i] = Arc::new(doc);
-                (u, docs)
+                let dest = if coll == "users.console" { user_of(w, &doc).expect("validated console recipient") as usize } else { u };
+                if dest == u {
+                    docs[i] = Arc::new(doc);
+                } else {
+                    // The runner consumes the recipient's queue directly, without checking doc.user
+                    docs.remove(i);
+                    let mut from = clone_user(&w.users[u]);
+                    set(&mut from, docs);
+                    w.users[u] = Arc::new(from);
+                    docs = list(&w.users[dest]);
+                    docs.insert(0, Arc::new(doc));
+                }
+                (dest, docs)
             }
             DbOp::Remove(id) => {
                 let Some((u, i)) = find(w, &id) else { continue };

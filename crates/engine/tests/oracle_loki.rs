@@ -204,3 +204,69 @@ fn import_shipped_db() {
     active.sort_unstable();
     assert_eq!(active, ["W1N1", "W1N9", "W9N1", "W9N9"]);
 }
+
+const CONSOLE_USERS: &str = r#"{"collections":[
+    {"name":"users","data":[{"_id":"2"},{"_id":"10"}]},
+    {"name":"users.console","data":[
+        {"_id":"old","user":"2","expression":"1"},
+        {"_id":"new","user":"2","expression":"2"},
+        {"_id":"last","user":"2","expression":"3"},
+        {"_id":"other","user":"10","expression":"4"}
+    ]}
+]}"#;
+
+fn command_ids(user: &UserState) -> Vec<&str> {
+    user.console_queue.iter().map(|d| d.get(Atom::intern("_id")).unwrap().as_str().unwrap()).collect()
+}
+
+#[test]
+fn console_replacement_follows_recipient_across_checkpoints() {
+    use engine::coll::{write, Write};
+    let (mut w, _) = import(CONSOLE_USERS, &opts()).unwrap();
+    let moved = obj(r#"{"_id":"new","user":"10","expression":"5","hidden":true}"#);
+    write(&mut w, "users.console", vec![Write::Replace("new".into(), moved.clone())]).unwrap();
+    let check = |w: &engine::world::World| {
+        assert_eq!(command_ids(&w.users[0]), ["last", "old"]);
+        assert_eq!(command_ids(&w.users[1]), ["new", "other"]);
+        assert_eq!(*w.users[1].console_queue[0], moved);
+    };
+    check(&w);
+    check(&import(&export(&w.view(), Profile::Mmo), &opts()).unwrap().0);
+
+    let dir = std::env::temp_dir().join(format!("krebs-console-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    engine::persist::save(&dir, &w.view(), Profile::Mmo).unwrap();
+    let (loaded, _) = engine::persist::load(&dir, &opts()).unwrap().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    check(&loaded);
+
+    let back = obj(r#"{"_id":"new","user":"2","expression":"6"}"#);
+    write(&mut w, "users.console", vec![Write::Replace("new".into(), back), Write::Remove("new".into())]).unwrap();
+    assert_eq!(command_ids(&w.users[0]), ["last", "old"]);
+    assert_eq!(command_ids(&w.users[1]), ["other"]);
+}
+
+#[test]
+fn invalid_console_batch_preserves_queues_and_ids() {
+    use engine::coll::{write, Write};
+    let (mut w, _) = import(CONSOLE_USERS, &opts()).unwrap();
+    write(&mut w, "users", vec![Write::Remove("10".into())]).unwrap();
+    // The removed user's retained command is not part of the live collection
+    let stale = obj(r#"{"_id":"other","user":"2","expression":"5"}"#);
+    write(&mut w, "users.console", vec![Write::Replace("other".into(), stale)]).unwrap();
+    assert_eq!(command_ids(&w.users[0]), ["last", "new", "old"]);
+    let before = w.users.clone();
+    let counter = w.ids.counter();
+    for bad in [
+        Write::Replace("new".into(), obj(r#"{"_id":"new","user":"10","expression":"5"}"#)),
+        Write::Replace("new".into(), obj(r#"{"_id":"new","user":"unknown","expression":"5"}"#)),
+        Write::Replace("new".into(), obj(r#"{"_id":"new","expression":"5"}"#)),
+        Write::Replace("new".into(), obj(r#"{"_id":"other","user":"2","expression":"5"}"#)),
+    ] {
+        let batch = vec![Write::Remove("old".into()), Write::Insert(obj(r#"{"user":"2","expression":"6"}"#)), bad];
+        assert!(write(&mut w, "users.console", batch).is_err());
+        assert_eq!(w.ids.counter(), counter);
+        assert_eq!(w.users[0].console_queue, before[0].console_queue);
+        assert_eq!(w.users[1].console_queue, before[1].console_queue);
+    }
+}
