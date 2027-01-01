@@ -1198,7 +1198,12 @@ impl World {
 
     /// Rebuilds `user_ids`, `usernames` (`usernameLower`) and `index` from rooms and users.
     pub fn reindex(&mut self) {
-        self.user_ids = Arc::new(self.users.iter().enumerate().map(|(i, u)| (u.id, i as UserIdx)).collect());
+        let mut ids: UserIds = self.users.iter().enumerate().map(|(i, u)| (u.id, i as UserIdx)).collect();
+        // Removed slots keep their UserIdx but cannot own indexed objects or flags, even after a fork
+        for user in self.users.iter().filter(|u| crate::loki::is_removed_user(u)) {
+            ids.remove(&user.id);
+        }
+        self.user_ids = Arc::new(ids);
         self.usernames = Arc::new(
             self.users
                 .iter()

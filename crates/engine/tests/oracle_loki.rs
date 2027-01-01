@@ -53,6 +53,36 @@ fn obj(text: &str) -> Obj {
     }
 }
 
+#[test]
+fn removed_user_stays_unindexed_after_fork() {
+    use engine::coll::{write, Write};
+    use engine::doc::Id;
+
+    let db = r#"{"collections":[
+        {"name":"users","data":[{"_id":"a","usernameLower":"alice"},{"_id":"b","usernameLower":"bob"}]},
+        {"name":"rooms","data":[{"_id":"W1N1"}]},
+        {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+        {"name":"rooms.objects","data":[{"_id":"s","type":"spawn","user":"a","room":"W1N1"}]},
+        {"name":"rooms.flags","data":[{"_id":"f","user":"a","room":"W1N1"}]}
+    ]}"#;
+    let (mut w, _) = import(&db.replace("PLAIN", &"0".repeat(2500)), &opts()).unwrap();
+    let (a, b, s) = (Id::new("a").unwrap(), Id::new("b").unwrap(), Id::new("s").unwrap());
+    let (alice, bob) = (w.user_ids[&a], w.user_ids[&b]);
+    assert_eq!(w.index.objects[&s].owner, Some(alice));
+    assert_eq!(w.index.flag_rooms(alice).next(), Some(0));
+
+    write(&mut w, "users", vec![Write::Remove("a".into())]).unwrap();
+    let fork = w.fork();
+    for world in [&fork, &w] {
+        assert!(!world.user_ids.contains_key(&a));
+        assert!(!world.usernames.contains_key("alice"));
+        assert_eq!(world.user_ids[&b], bob);
+        assert_eq!(world.usernames["bob"], bob);
+        assert_eq!(world.index.objects[&s].owner, None);
+        assert_eq!(world.index.flag_rooms(alice).next(), None);
+    }
+}
+
 fn opts() -> ImportOpts {
     ImportOpts { seed: 999, profile: Profile::Mmo, now_ms: 1, nominal_tick_ms: 1000 }
 }
