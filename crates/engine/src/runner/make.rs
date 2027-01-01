@@ -100,14 +100,18 @@ fn save_run_at(w: &mut World, mut outs: Vec<RunOutput>, now: f64) -> Saved {
         }
     }
     outs.sort_by_key(|o| o.user);
-    let mut names = None;
+    let mut names = ExactNames::default();
     for o in outs {
         save_one(w, o, &mut s, now, &mut names);
     }
     s
 }
 
-type ExactNames = Option<HashMap<Arc<str>, UserIdx>>;
+#[derive(Default)]
+struct ExactNames {
+    scanned: bool,
+    index: Option<HashMap<Arc<str>, UserIdx>>,
+}
 
 fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64, names: &mut ExactNames) {
     let u = o.user;
@@ -267,8 +271,14 @@ fn bill(w: &mut World, o: &RunOutput, s: &mut Saved, max: f64, bucket_size: f64,
 }
 
 fn foreign_user(w: &World, n: &str, names: &mut ExactNames) -> Option<UserIdx> {
-    // The shipped lazy username index returns the first exact match. Build once per save on demand
-    let exact = names.get_or_insert_with(|| {
+    // The shipped lazy username index returns the first exact match. Avoid indexing for a single lookup
+    if !names.scanned {
+        names.scanned = true;
+        return w.users.iter().position(|u| {
+            u.doc.get(atom!("username")).and_then(Val::as_str) == Some(n) && !crate::loki::is_removed_user(u)
+        }).map(|i| i as UserIdx);
+    }
+    let exact = names.index.get_or_insert_with(|| {
         let mut index = HashMap::with_capacity(w.users.len());
         for (i, user) in w.users.iter().enumerate().filter(|(_, u)| !crate::loki::is_removed_user(u)) {
             if let Some(Val::Str(name)) = user.doc.get(atom!("username")) {
@@ -770,6 +780,20 @@ mod tests {
             w.time += 1;
             let segment = build_input(&w, &job).foreign_segment;
             assert_eq!(segment.map(|(n, id, s)| (n, id, s.to_string_lossy())), expected.map(|s| (name.into(), 7, s.to_string())));
+        }
+
+        // A scan and subsequent indexed lookups must all select the first live exact duplicate
+        let request = Json::parse(r#"{"activeForeignSegment":{"username":"other"}}"#).unwrap();
+        for (removed, expected) in [(false, "u3"), (true, "u5")] {
+            let mut w = base.fork();
+            if removed {
+                write(&mut w, "users", vec![Write::Remove("u3".into())]).unwrap();
+            }
+            save_run(&mut w, [0, 1, 3].map(|i| output(i, &request, None)).into());
+            for i in [0, 1, 3] {
+                let selected = w.users[i].doc.get(atom!("activeForeignSegment")).and_then(Val::as_obj).unwrap();
+                assert_eq!(selected.get(atom!("user_id")).and_then(Val::as_str), Some(expected));
+            }
         }
 
         // An undefined username becomes an empty query on the storage RPC
