@@ -10,6 +10,9 @@ use engine::world::{RoomIdx, RoomStatus, UserIdx, World};
 use pathfinder::{Goal, PathFinder, Pos, RoomCost, RoomXY, SearchError, SearchOpts};
 use std::cell::{Cell, RefCell};
 
+// V8 keys isolate slots by type. Keep only map membership, independent of future status updates
+pub(crate) struct GridAccess(pub Box<[u64]>);
+
 /// What the runtime reads from the world during a run (natives, intent routing, heap limit). `World`
 /// implements it; tests implement it over fixtures because the world services are a separate package.
 pub trait WorldAccess: Sync {
@@ -23,6 +26,10 @@ pub trait WorldAccess: Sync {
     /// mapgrid.js plain-tile counts on the t/r/b/l edges.
     fn exit_counts(&self, r: RoomIdx) -> [u8; 4];
     fn accessible(&self, r: RoomIdx) -> bool;
+    /// Accessible rooms at grid creation, bit r % 64 of word r / 64. None keeps live lookups
+    fn grid_access(&self) -> Option<&[u64]> {
+        None
+    }
     /// Non-normal rooms only: (`'closed' | 'novice' | 'respawn'`, timestamp).
     fn status(&self, r: RoomIdx) -> Option<(&'static str, Option<i64>)>;
     fn world_size(&self) -> u32;
@@ -55,7 +62,10 @@ impl WorldAccess for World {
         self.terrain.exit_counts(r)
     }
     fn accessible(&self, r: RoomIdx) -> bool {
-        self.access.accessible.get(r as usize / 64).is_some_and(|w| w >> (r % 64) & 1 == 1)
+        self.access.is_accessible(r)
+    }
+    fn grid_access(&self) -> Option<&[u64]> {
+        Some(&self.access.accessible)
     }
     fn status(&self, r: RoomIdx) -> Option<(&'static str, Option<i64>)> {
         self.access.status.get(&r).and_then(|(s, t)| {
@@ -166,9 +176,15 @@ fn grid_data(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     let (Some(x), Some(y)) = (coord(args.get(0).number_value(scope)), coord(args.get(1).number_value(scope))) else {
         return;
     };
+    let access = scope.get_slot::<GridAccess>();
     let Some(exits) = with_run(|ctx| {
         let w = ctx.world();
-        w.room_by_xy(x, y).filter(|&r| w.accessible(r)).map(|r| w.exit_counts(r))
+        let r = w.room_by_xy(x, y)?;
+        let open = match access {
+            Some(bits) => bits.0.get(r as usize / 64).is_some_and(|w| w >> (r % 64) & 1 == 1),
+            None => w.accessible(r),
+        };
+        open.then(|| w.exit_counts(r))
     })
     .flatten() else {
         return;
