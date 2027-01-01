@@ -185,12 +185,18 @@ fn code_matches(doc: &Obj, branch: &str) -> bool {
 /// branch changed (§3.5).
 fn edit_code<R>(w: &mut World, u: UserIdx, f: impl FnOnce(&mut Vec<Obj>) -> R) -> R {
     let code = w.users[u as usize].code.clone();
-    let before = code.active_world.map(|i| code.branches[i].clone());
     let mut docs: Vec<Obj> = code.branches.iter().map(|b| (**b).clone()).collect();
     let r = f(&mut docs);
     let active = |k: &str| docs.iter().position(|b| matches!(field(b, k), Some(Val::Bool(true))));
     let (aw, asim) = (active("activeWorld"), active("activeSim"));
-    let changed = aw.map(|i| &docs[i]) != before.as_deref();
+    // Changing the simulation branch does not change the world player's code
+    let changed = match (code.active_world, aw) {
+        (Some(i), Some(j)) => {
+            let sim = Atom::intern("activeSim");
+            code.branches[i].iter().filter(|(k, _)| *k != sim).ne(docs[j].iter().filter(|(k, _)| *k != sim))
+        }
+        _ => code.active_world != aw,
+    };
     let next = CodeState { active_world: aw, active_sim: asim, version: code.version + u64::from(changed), branches: docs.into_iter().map(Arc::new).collect() };
     edit_user(w, u, |st| st.code = Arc::new(next));
     r
@@ -1292,7 +1298,8 @@ mod tests {
         let code = &w.users[fake::ALICE as usize].code;
         assert_eq!(code.branches.len(), 2);
         assert_eq!(code.active_world, Some(1));
-        assert!(code.version >= 3, "version bumps on active world changes: {}", code.version);
+        assert_eq!(code.active_sim, Some(1));
+        assert_eq!(code.version, 3, "upload and world switch each reset the player once");
         assert_eq!(field(&w.users[fake::ALICE as usize].doc, "active"), Some(&Val::Num(10000.0)));
     }
 
