@@ -393,6 +393,7 @@ pub fn import(text: &str, opts: &ImportOpts) -> Result<(World, ImportReport), St
 /// The next global stage consumes them. Saving or exporting before that stage loses the queue.
 /// In active rooms accept one stored directional creep move or tower repair per object.
 /// The next runner save merges fresh commands over them. Saving or forking first drops queued commands.
+/// A creep can store one harvest on a same-room source in place of a move
 /// Use [`import`] for normal saves, where executing stale commands would be unsafe
 pub fn import_for_replay(text: &str, opts: &ImportOpts) -> Result<World, String> {
     let mut db = Db::parse_collections(text, true)?;
@@ -456,6 +457,13 @@ fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
             let (kind, _) = local_object(id.as_str()).filter(|(_, owner)| *owner == Some(user)).ok_or("unknown or unowned object")?;
             let commands = value.as_obj().filter(|o| o.len() == 1).ok_or("expected one command")?;
             match kind {
+                "creep" if let Some(harvest) = commands.get(key("harvest")) => {
+                    let target = harvest.as_obj().filter(|o| o.len() == 1)
+                        .and_then(|o| str_of(o, "id")).and_then(local_object);
+                    if !matches!(target, Some(("source", _))) {
+                        return Err("expected a stored source harvest");
+                    }
+                }
                 "creep" => {
                     let movement = commands.get(key("move")).and_then(Val::as_obj).ok_or("expected a move")?;
                     // A sanitized move(direction) stores the missing target as the string "undefined"
