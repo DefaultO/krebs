@@ -10,7 +10,7 @@
 //! the env keys of ENV-*), plus an env key `chitin` with what only chitin needs to resume exactly (world seed,
 //! clock, id counter, sequence numbers as `$loki`). Import reads either; without `chitin` the file is an official
 //! DB: ids are marked imported, `$loki` order is creation order.
-// ponytail: Json::parse turns a lone surrogate in Memory into U+FFFD; a Memory that holds one loses it on reload.
+// Json::parse still replaces lone surrogates on db.json import. The native store keeps the original units
 
 use crate::constants as C;
 use crate::doc::{Atom, Doc, DocRef, Id, Obj, Val};
@@ -632,10 +632,17 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
         roster.sort_by_key(|(rank, _)| *rank);
         let power_creeps: Vec<DocRef> = roster.into_iter().map(|(_, d)| d).collect();
         let mut segments = BTreeMap::new();
+        let mut memory = env_str(&format!("memory:{id}")).map(|m| JsStr::from_str(&m)).unwrap_or_default();
         if let Some(Val::Obj(h)) = env(&format!("memorySegments:{id}")) {
             for (k, v) in h.iter() {
                 if let (Ok(n), Some(text)) = (k.as_str().parse::<u8>(), v.as_str()) {
                     segments.insert(n, JsStr::from_str(text));
+                }
+            }
+            // Only a native checkpoint supplies packed terrain. Never interpret recovery data from db.json
+            if terrain.is_some() {
+                if let Some(extra) = h.get(key("chitinUtf16")) {
+                    restore_units(&mut memory, &mut segments, extra).ok_or("invalid checkpoint UTF-16 data")?;
                 }
             }
         }
@@ -645,7 +652,7 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
             doc: Arc::new(doc),
             auth: Arc::new(auth),
             code: Arc::new(code_state),
-            memory: env_str(&format!("memory:{id}")).map(|m| JsStr::from_str(&m)).unwrap_or_default(),
+            memory,
             memory_version: 0,
             segments: Arc::new(segments),
             public_segments: env_str(&format!("publicMemorySegments:{id}")).unwrap_or_default().into(),
@@ -971,17 +978,67 @@ pub(crate) fn env_obj(v: &WorldView, profile: Profile) -> Obj {
     env
 }
 
-/// A user's env keys (`memory:`, `memorySegments:`, `publicMemorySegments:`) as JSON carries them (a lone
-/// surrogate becomes U+FFFD, as `import` reads `env_data`).
+// Older readers see the same UTF-8 text and skip non-numeric fields in memorySegments
+// For each affected string, keep only the original units at U+FFFD positions, including any real U+FFFD
+fn stored_text(text: &JsStr, field: Atom, extra: &mut Obj) -> Val {
+    let value = text.to_string_lossy();
+    if let JsStr::Utf16(units) = text {
+        if value.contains('\u{fffd}') && !value.encode_utf16().eq(units.iter().copied()) {
+            let bytes: Vec<u8> = units.iter().zip(value.encode_utf16())
+                .filter(|(_, v)| *v == 0xfffd)
+                .flat_map(|(u, _)| u.to_le_bytes()).collect();
+            extra.set(field, s(&util::base64::encode(&bytes)));
+        }
+    }
+    Val::Str(value.into())
+}
+
+fn restore_units(memory: &mut JsStr, segments: &mut BTreeMap<u8, JsStr>, extra: &Val) -> Option<()> {
+    let fields = extra.as_obj().filter(|o| !o.is_empty())?;
+    for (field, encoded) in fields.iter() {
+        let slot = match field.as_str() {
+            "memory" => &mut *memory,
+            _ => segments.get_mut(&u8::try_from(field.array_index()?).ok()?)?,
+        };
+        let JsStr::Utf16(text) = slot else { return None };
+        let encoded = encoded.as_str()?;
+        let bytes = util::base64::decode(encoded)?;
+        if util::base64::encode(&bytes) != encoded {
+            return None;
+        }
+        let mut pairs = bytes.chunks_exact(2);
+        let mut units = text.to_vec();
+        for unit in &mut units {
+            if *unit == 0xfffd {
+                *unit = u16::from_le_bytes(pairs.next()?.try_into().ok()?);
+            }
+        }
+        // Reject missing or excess data, changed scalars and surrogates that would form a pair
+        if !pairs.remainder().is_empty() || pairs.next().is_some() || units == **text
+            || !String::from_utf16_lossy(&units).encode_utf16().eq(text.iter().copied())
+        {
+            return None;
+        }
+        *slot = JsStr::Utf16(units.into());
+    }
+    Some(())
+}
+
+/// A user's native checkpoint keys
 pub(crate) fn user_env(u: &UserState) -> Vec<(String, Val)> {
     let mut out = Vec::new();
+    let mut extra = Obj::new();
     if u.memory.utf16_len() > 0 {
-        out.push((format!("memory:{}", u.id), Val::Str(u.memory.to_string_lossy().into())));
+        out.push((format!("memory:{}", u.id), stored_text(&u.memory, key("memory"), &mut extra)));
     }
-    if !u.segments.is_empty() {
+    if !u.segments.is_empty() || !extra.is_empty() {
         let mut segs = Obj::new();
         for (n, seg) in u.segments.iter() {
-            segs.set(key(&n.to_string()), Val::Str(seg.to_string_lossy().into()));
+            let field = key(&n.to_string());
+            segs.set(field, stored_text(seg, field, &mut extra));
+        }
+        if !extra.is_empty() {
+            segs.set(key("chitinUtf16"), Val::Obj(extra));
         }
         out.push((format!("memorySegments:{}", u.id), Val::Obj(segs)));
     }
@@ -1176,6 +1233,35 @@ mod tests {
         let (w, _) = import(&text, &opts).unwrap();
         let expected = r#"{"gameTime":1,"mainLoopPaused":"0","tickRate":1000,"activeRooms":[],"mapView:W1N1":"42","mapView:E0S0":"east","roomEventLog:":{"10001":"[3]","W1N1":"[1]","E0S0":"[2]"}}"#;
         assert_eq!(obj_json(&env_head(&w.view(), false)), expected);
+    }
+
+    #[test]
+    fn native_units_cannot_override_loki_imports() {
+        let text = r#"{"collections":[
+            {"name":"users","data":[{"_id":"u"}]},
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{
+                "memory:u":"\ufffd","memorySegments:u":{"7":"text","chitinUtf16":{"memory":"ANg="}}
+            }}]}
+        ]}"#;
+        let opts = ImportOpts { seed: 1, profile: Profile::Private, now_ms: 1, nominal_tick_ms: 1000 };
+        let (w, _) = import(text, &opts).unwrap();
+        assert_eq!(w.users[0].memory, JsStr::from_str("\u{fffd}"));
+        assert_eq!(w.users[0].segments[&7], JsStr::from_str("text"));
+    }
+
+    #[test]
+    fn native_units_must_reproduce_the_stored_text() {
+        let reject = |units: &[u16]| {
+            let bytes: Vec<_> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+            let extra = Val::Obj(Obj(vec![(key("memory"), s(&util::base64::encode(&bytes)))]));
+            let mut memory = JsStr::Utf16([0xfffd, 0xfffd].into());
+            assert!(restore_units(&mut memory, &mut BTreeMap::new(), &extra).is_none());
+        };
+        reject(&[0xfffd, 0xfffd]);
+        reject(&[0xd800]);
+        reject(&[0xd800, 0xd801, 0xd802]);
+        reject(&[0xd800, 0xdc00]);
+        reject(&[0xd800, 65]);
     }
 
     #[test]
