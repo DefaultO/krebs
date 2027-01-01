@@ -92,11 +92,11 @@ fn cost_matrix(opts: &Opts, creep: &O, scope: &RoomScope) -> Vec<u8> {
             || (opts.ignore_creeps && t == "creep")
     };
     let obstacle = |t: &str| (C::OBSTACLE_OBJECT_TYPES.contains(&t) || t == C::STRUCTURE_PORTAL) && !excluded(t);
-    let set = |costs: &mut Vec<u8>, o: &O, v: u8| {
+    let mut set = |o: &O, v: u8, only_empty: bool| {
         let xx = to_number(&o.get(atom!("x"))) as i32; // `xx|0` (no larger values reach the room heap)
         let yy = to_number(&o.get(atom!("y"))) as i32;
         let i = xx * 50 + yy;
-        if (0..2500).contains(&i) {
+        if (0..2500).contains(&i) && (!only_empty || costs[i as usize] == 0) {
             costs[i as usize] = v;
         }
     };
@@ -110,16 +110,19 @@ fn cost_matrix(opts: &Opts, creep: &O, scope: &RoomScope) -> Vec<u8> {
             && loose_eq(&o.get(atom!("user")), &user)
             && C::OBSTACLE_OBJECT_TYPES.contains(&&*to_js_string(&o.get(atom!("structureType"))));
         if obstacle(&ty) || rampart || site {
-            set(&mut costs, &o, 255);
+            set(&o, 255, false);
+        }
+        if &*ty == "swamp" {
+            set(&o, if opts.ignore_roads { 5 } else { 10 }, true);
         }
         // `costs.get(x, y) < Infinity` always holds, so a road always ends at 1
         if !opts.ignore_roads && &*ty == "road" {
-            set(&mut costs, &o, 1);
+            set(&o, 1, false);
         }
     }
     if let Some(tiles) = &opts.zero_tiles {
         for o in tiles {
-            set(&mut costs, o, 0);
+            set(o, 0, false);
         }
     }
     costs
