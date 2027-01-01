@@ -230,7 +230,8 @@ fn encode(v: &WorldView, profile: Profile, f: &mut impl Write) -> std::io::Resul
         }
     })?;
     for &(coll, _) in loki::COLLECTIONS.iter().filter(|c| c.0 != "rooms.terrain") {
-        let docs = loki::docs(v, coll).unwrap_or_default();
+        // Keep per-user query order in the section. Each $loki still records creation order
+        let docs = if coll == "users.power_creeps" { loki::power_creep_docs(v) } else { loki::docs(v, coll).unwrap_or_default() };
         section(f, b'C', |e| {
             e.bytes(coll.as_bytes());
             e.uint(docs.len() as u64);
@@ -392,7 +393,7 @@ fn decode(b: &[u8], opts: &ImportOpts) -> Result<(World, ImportReport), String> 
     if db.env.is_none() || terrain.is_none() {
         return Err("no env or terrain section".into());
     }
-    loki::build(&db, terrain, opts)
+    loki::build(&db, terrain, opts, None)
 }
 
 // ---- the checkpoint thread ----

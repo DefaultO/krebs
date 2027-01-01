@@ -6,7 +6,7 @@
 //! world model replaces. Fixtures: crates/engine/tests/fixtures/loki (`node tools/oracle/loki.js`), which run the
 //! official `loadDb` + `upgradeDb` over the same files.
 //!
-//! Export writes a file the official server loads (Loki collections with `$loki`/`meta`, lazy binary indices,
+//! Export writes a file the official server loads (Loki collections with `$loki`/`meta`, binary indices,
 //! the env keys of ENV-*), plus an env key `chitin` with what only chitin needs to resume exactly (world seed,
 //! clock, id counter, sequence numbers as `$loki`). Import reads either; without `chitin` the file is an official
 //! DB: ids are marked imported, `$loki` order is creation order.
@@ -50,10 +50,10 @@ fn str_of<'a>(o: &'a Obj, k: &str) -> Option<&'a str> {
 
 impl Db {
     pub fn parse(text: &str) -> Result<Db, String> {
-        Self::parse_collections(text, false)
+        Self::parse_collections(text, false).map(|(db, _)| db)
     }
 
-    fn parse_collections(text: &str, check_queues: bool) -> Result<Db, String> {
+    fn parse_collections(text: &str, check_queues: bool) -> Result<(Db, Option<Vec<usize>>), String> {
         let root = Json::parse(text).map_err(|e| format!("db.json: {e}"))?;
         let colls = root.get("collections").and_then(Json::as_array).ok_or("db.json: no collections")?;
         let mut db = Db { env: None, version: None, colls: Vec::new() };
@@ -84,7 +84,9 @@ impl Db {
             }
             db.colls.push((name.to_string(), docs));
         }
-        Ok(db)
+        let pcs = colls.iter().find(|c| c.get("name").and_then(Json::as_str) == Some("users.power_creeps"));
+        let ranks = pcs.and_then(|c| power_creep_ranks(&db, &root, c));
+        Ok((db, ranks))
     }
 
     /// `db.getCollection(name)` (None when the file has no such collection).
@@ -95,6 +97,50 @@ impl Db {
     fn docs(&self, name: &str) -> &[(f64, Obj)] {
         self.colls.iter().find(|(n, _)| n == name).map_or(&[], |(_, d)| d)
     }
+}
+
+// ORDER-POWER-CREEPS: find({user}) reads the index, find() reads data. Ignore a broken index
+// as a whole so it can neither hide documents nor assign one document another's position
+fn power_creep_ranks(db: &Db, root: &Json, coll: &Json) -> Option<Vec<usize>> {
+    let docs = db.docs("users.power_creeps");
+    let index = coll.get("binaryIndices")?.get("user")?;
+    let adaptive = match coll.get("adaptiveBinaryIndices") {
+        Some(v) => v.as_bool()?,
+        None => false,
+    };
+    if index.get("name")?.as_str()? != "user" || coll.get("data")?.as_array()?.len() != docs.len() {
+        return None;
+    }
+    // upgradeDb v5 updates every row in data order. This dirties a lazy index or moves each row to the front
+    let migrate = db.env.is_some() && db.version.unwrap_or(0.0) < 5.0;
+    let dirty = index.get("dirty")?.as_bool()?;
+    if !adaptive && (migrate || dirty) {
+        return None;
+    }
+    // Loki rebuilds pre-1.5 indices before upgradeDb. Otherwise even a dirty adaptive index survives
+    if root.get("databaseVersion").and_then(Json::as_f64).is_some_and(|v| v < 1.5) {
+        return migrate.then(|| (0..docs.len()).rev().collect());
+    }
+    let values = index.get("values")?.as_array()?;
+    if values.len() != docs.len() {
+        return None;
+    }
+    let mut ranks = vec![usize::MAX; docs.len()];
+    let mut previous = None;
+    for (rank, value) in values.iter().enumerate() {
+        let n = value.as_f64()?;
+        let i = n as usize;
+        if i as f64 != n || i >= docs.len() || ranks[i] != usize::MAX {
+            return None;
+        }
+        let owner = docs[i].1.get(key("user"))?;
+        if owner.as_str().is_none() || crate::world::loki_cmp(previous, Some(owner)).is_gt() {
+            return None;
+        }
+        previous = Some(owner);
+        ranks[i] = if migrate { docs.len() - 1 - i } else { rank };
+    }
+    Some(ranks)
 }
 
 // ---- upgradeDb (db.js:32-254) ----
@@ -383,9 +429,9 @@ pub struct ImportReport {
 
 /// `db.json` (official or a chitin checkpoint) → a World at its `gameTime`. Runs `upgradeDb` first.
 pub fn import(text: &str, opts: &ImportOpts) -> Result<(World, ImportReport), String> {
-    let mut db = Db::parse(text)?;
+    let (mut db, ranks) = Db::parse_collections(text, false)?;
     upgrade(&mut db, opts.now_ms)?;
-    build(&db, None, opts)
+    build(&db, None, opts, ranks.as_deref())
 }
 
 /// Load a trusted offline fixture taken before runners submit their intents.
@@ -393,12 +439,12 @@ pub fn import(text: &str, opts: &ImportOpts) -> Result<(World, ImportReport), St
 /// The next global stage consumes them. Saving or exporting before that stage loses the queue.
 /// Use [`import`] for normal saves, where executing stale commands would be unsafe
 pub fn import_for_replay(text: &str, opts: &ImportOpts) -> Result<World, String> {
-    let mut db = Db::parse_collections(text, true)?;
+    let (mut db, ranks) = Db::parse_collections(text, true)?;
     upgrade(&mut db, opts.now_ms)?;
     if !db.docs("rooms.intents").is_empty() {
         return Err("replay: pending rooms.intents are unsupported".into());
     }
-    let (mut w, report) = build(&db, None, opts)?;
+    let (mut w, report) = build(&db, None, opts, ranks.as_deref())?;
     if report.orphan_objects != 0 {
         return Err(format!("replay: {} objects without a room", report.orphan_objects));
     }
@@ -423,7 +469,7 @@ fn num_of(o: &Obj, k: &str) -> Option<f64> {
 }
 
 /// An upgraded `db` → a World. `terrain`: one per `rooms` doc in order (the native store), else from `rooms.terrain`.
-pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts) -> Result<(World, ImportReport), String> {
+pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts, pc_ranks: Option<&[usize]>) -> Result<(World, ImportReport), String> {
     let env = db.env.clone().unwrap_or_default();
     let chitin = env.get(key("chitin")).and_then(Val::as_obj).cloned();
     let resume = chitin.is_some();
@@ -450,10 +496,11 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
             return Err(format!("users: duplicate _id {id}"));
         }
     }
+    let owner = |d: &Obj| str_of(d, "user").and_then(Id::new).and_then(|id| user_ids.get(&id).copied());
     let by_user = |coll: &str| -> HashMap<UserIdx, Vec<(f64, Obj)>> {
         let mut m: HashMap<UserIdx, Vec<(f64, Obj)>> = HashMap::new();
         for (loki, d) in db.docs(coll) {
-            if let Some(&u) = str_of(d, "user").and_then(Id::new).and_then(|id| user_ids.get(&id)) {
+            if let Some(u) = owner(d) {
                 m.entry(u).or_default().push((*loki, d.clone()));
             }
         }
@@ -461,7 +508,14 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
     };
     let mut code = by_user("users.code");
     let mut console = by_user("users.console");
-    let mut pcs = by_user("users.power_creeps");
+    // Assign seq before grouping: creations from different users can interleave
+    let mut pcs = HashMap::<UserIdx, Vec<_>>::new();
+    for (i, (loki, d)) in db.docs("users.power_creeps").iter().enumerate() {
+        if let Some(u) = owner(d) {
+            let rank = pc_ranks.map_or(i, |r| r[i]);
+            pcs.entry(u).or_default().push((rank, Doc::new(seq_of(*loki), d.clone())));
+        }
+    }
     let mut notes = by_user("users.notifications");
     let mut messages = by_user("users.messages");
     let env_str = |k: &str| env.get(key(k)).map(|v| crate::live::to_js_string(&crate::live::from_val(v)).to_string());
@@ -481,7 +535,9 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
         let code_state = CodeState { active_world: active("activeWorld"), active_sim: active("activeSim"), branches, version: 1 };
         let mut queue: Vec<Arc<Obj>> = console.remove(&u).unwrap_or_default().into_iter().map(|(_, d)| Arc::new(d)).collect();
         queue.reverse(); // ORDER-CONSOLE-COMMANDS: newest first
-        let power_creeps: Vec<DocRef> = pcs.remove(&u).unwrap_or_default().into_iter().map(|(l, d)| Doc::new(seq_of(l), d)).collect();
+        let mut roster = pcs.remove(&u).unwrap_or_default();
+        roster.sort_by_key(|(rank, _)| *rank);
+        let power_creeps: Vec<DocRef> = roster.into_iter().map(|(_, d)| d).collect();
         let mut segments = BTreeMap::new();
         if let Some(Val::Obj(h)) = env.get(key(&format!("memorySegments:{id}"))) {
             for (k, v) in h.iter() {
@@ -635,7 +691,7 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
 
 // ---- export ----
 
-/// The binary indices each collection has (STORE-INDEXES), saved dirty so Loki rebuilds them lazily.
+/// The binary indices each collection has (STORE-INDEXES). Console commands and power creeps retain query order
 pub(crate) const COLLECTIONS: &[(&str, &[&str])] = &[
     ("users", &["username"]),
     ("rooms", &[]),
@@ -657,7 +713,7 @@ pub(crate) const COLLECTIONS: &[(&str, &[&str])] = &[
 ];
 
 /// One Loki collection: docs are `(loki, doc JSON)` with ascending `loki`.
-fn write_collection(out: &mut String, name: &str, indices: &[&str], unique_id: bool, docs: &[(u64, &str)]) {
+fn write_collection(out: &mut String, name: &str, indices: &[&str], unique_id: bool, docs: &[(u64, &str)], user_index: Option<&[usize]>) {
     use std::fmt::Write;
     out.push_str("{\"name\":");
     out.push_str(&Json::Str(name.into()).stringify());
@@ -685,13 +741,19 @@ fn write_collection(out: &mut String, name: &str, indices: &[&str], unique_id: b
         if i > 0 {
             out.push(',');
         }
-        let _ = write!(out, "\"{ix}\":{{\"name\":\"{ix}\",\"dirty\":true,\"values\":[]}}");
+        if let ("user", Some(positions)) = (*ix, user_index) {
+            let values = Json::Arr(positions.iter().map(|&i| Json::Num(i as f64)).collect()).stringify();
+            let _ = write!(out, "\"user\":{{\"name\":\"user\",\"dirty\":false,\"values\":{values}}}");
+        } else {
+            let _ = write!(out, "\"{ix}\":{{\"name\":\"{ix}\",\"dirty\":true,\"values\":[]}}");
+        }
     }
+    let adaptive = user_index.is_some();
     let max = docs.iter().map(|d| d.0).max().unwrap_or(0);
     let _ = write!(
         out,
         "}},\"constraints\":null,\"uniqueNames\":[{}],\"transforms\":{{}},\"objType\":\"{name}\",\"dirty\":true,\"cachedIndex\":null,\
-\"cachedBinaryIndex\":null,\"cachedData\":null,\"adaptiveBinaryIndices\":false,\"transactional\":false,\"cloneObjects\":false,\
+\"cachedBinaryIndex\":null,\"cachedData\":null,\"adaptiveBinaryIndices\":{adaptive},\"transactional\":false,\"cloneObjects\":false,\
 \"cloneMethod\":\"parse-stringify\",\"asyncListeners\":false,\"disableChangesApi\":true,\"autoupdate\":false,\"ttl\":null,\
 \"maxId\":{max},\"DynamicViews\":[],\"events\":{{\"insert\":[null],\"update\":[null],\"pre-insert\":[],\"pre-update\":[],\"close\":[],\
 \"flushbuffer\":[],\"error\":[],\"delete\":[null],\"warning\":[null]}},\"changes\":[]}}",
@@ -872,6 +934,11 @@ impl DocSrc<'_> {
     }
 }
 
+/// Power creeps in per-user query order, with creation sequence in `$loki`
+pub(crate) fn power_creep_docs(v: &WorldView) -> Vec<(u64, DocSrc<'_>)> {
+    v.users.iter().filter(|u| !is_removed_user(u)).flat_map(|u| u.power_creeps.iter()).map(|d| (d.seq + 1, DocSrc::Doc(d))).collect()
+}
+
 /// One collection's docs as `(loki, doc)` in creation order, as Loki would hold them (None: not a collection).
 pub fn docs<'a>(v: &'a WorldView, coll: &str) -> Option<Vec<(u64, DocSrc<'a>)>> {
     let live = live_rooms(v);
@@ -915,9 +982,9 @@ pub fn docs<'a>(v: &'a WorldView, coll: &str) -> Option<Vec<(u64, DocSrc<'a>)>> 
         "users.money" => numbered(v.market.money.iter().map(|m| &**m).collect()),
         "users.resources" => numbered(v.market.resources.iter().map(|m| &**m).collect()),
         "users.power_creeps" => {
-            let mut pcs: Vec<&DocRef> = users().flat_map(|u| u.power_creeps.iter()).collect();
-            pcs.sort_by_key(|d| d.seq);
-            seq_docs(pcs)
+            let mut pcs = power_creep_docs(v);
+            pcs.sort_by_key(|d| d.0);
+            pcs
         }
         "market.orders" => seq_docs(v.market.orders.iter().collect()),
         "market.stats" => numbered(v.market.stats.iter().map(|m| &**m).collect()),
@@ -934,17 +1001,40 @@ pub fn collection(v: &WorldView, coll: &str) -> Option<Vec<(u64, String)>> {
     Some(docs(v, coll)?.into_iter().map(|(l, d)| (l, d.json())).collect())
 }
 
+// A Loki binary index holds zero-based data positions. Break owner ties by the original query rank
+fn user_index(v: &WorldView, coll: &str) -> Option<Vec<usize>> {
+    let docs = match coll {
+        "users.power_creeps" => power_creep_docs(v),
+        "users.console" => {
+            let mut commands = docs(v, coll)?;
+            commands.reverse();
+            commands
+        }
+        _ => return None,
+    };
+    let mut data: Vec<_> = (0..docs.len()).collect();
+    data.sort_by_key(|&i| docs[i].0);
+    let owner = |i: usize| docs[i].1.obj().get(key("user"));
+    let mut index: Vec<_> = (0..docs.len()).collect();
+    index.sort_by(|&a, &b| {
+        let (i, j) = (data[a], data[b]);
+        crate::world::loki_cmp(owner(i), owner(j)).then(i.cmp(&j))
+    });
+    Some(index)
+}
+
 /// A world view as a `db.json` the official server loads (and `import` resumes exactly).
 pub fn export(v: &WorldView, profile: Profile) -> String {
     let env_doc = format!("{{\"data\":{},\"databaseVersion\":9}}", env_data(v, profile));
     let mut out = String::from("{\"filename\":\"db.json\",\"collections\":[");
-    write_collection(&mut out, "env", &[], false, &[(1, &env_doc)]);
+    write_collection(&mut out, "env", &[], false, &[(1, &env_doc)], None);
     for &(coll, indices) in COLLECTIONS {
         let docs = collection(v, coll).unwrap_or_default();
         let mut docs: Vec<(u64, &str)> = docs.iter().map(|(l, d)| (*l, d.as_str())).collect();
         docs.sort_by_key(|d| d.0);
         out.push(',');
-        write_collection(&mut out, coll, indices, true, &docs);
+        let user_index = user_index(v, coll);
+        write_collection(&mut out, coll, indices, true, &docs, user_index.as_deref());
     }
     out.push_str(
         "],\"databaseVersion\":1.5,\"engineVersion\":1.5,\"autosave\":true,\"autosaveInterval\":10000,\"autosaveHandle\":null,\

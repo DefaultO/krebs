@@ -886,7 +886,7 @@ fn market_slot(resource: &str) -> Option<usize> {
 /// lokijs 1.5 `sortHelper` (ltHelper/gtHelper, ascending) over stored values, as a total order: undefined/null,
 /// false, true, "", then values whose `Number()` is a number (by it, -0 = 0), then the rest by their string
 /// (UTF-16 units). Total, so `sort_by` cannot panic on odd data.
-fn loki_cmp(a: Option<&Val>, b: Option<&Val>) -> std::cmp::Ordering {
+pub(crate) fn loki_cmp(a: Option<&Val>, b: Option<&Val>) -> std::cmp::Ordering {
     use std::cmp::Ordering::Equal;
     if let (Some(Val::Num(x)), Some(Val::Num(y))) = (a, b) {
         return x.partial_cmp(y).unwrap_or(Equal); // every vanilla writer stores numbers
