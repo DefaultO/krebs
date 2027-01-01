@@ -5,7 +5,8 @@
 //! Since engine 4.4.3 (c6142e43) a death ends the creep's tick (BUG-DIE-DOUBLE is gone).
 
 use crate::atom;
-use crate::constants::{CLAIM, CREEP_CLAIM_LIFE_TIME, CREEP_LIFE_TIME, EVENT_EXIT};
+use crate::constants::{CLAIM, CREEP_CLAIM_LIFE_TIME, CREEP_LIFE_TIME, EVENT_EXIT, MOVE};
+use crate::doc::Val;
 use crate::live::{is_equal, to_js_string, to_number, truthy, Crash, O, V};
 use crate::processor::intents::movement;
 use crate::processor::{
@@ -19,6 +20,30 @@ fn apply_damage(object: &O, damage: f64) -> Result<(), Crash> {
     let damage = utils::calc_body_damage(&object.get(atom!("body")), damage)?;
     object.set(atom!("hits"), V::Num(to_number(&object.get(atom!("hits"))) - damage));
     Ok(())
+}
+
+/// Skip making a live object per body part when the only read is fatigue recovery
+fn move_power(object: &O, history: bool) -> Result<f64, Crash> {
+    let live = || movement::move_power(&object.get(atom!("body")));
+    // History serialization needs the live body anyway
+    if history {
+        return live();
+    }
+    let plain = object.stored_field(atom!("body"), |body| {
+        let Val::Arr(parts) = body else { return None };
+        let mut power = 0.0;
+        for part in parts {
+            let Val::Obj(p) = part else { return None };
+            if p.get(atom!("type"))?.as_str()? == MOVE {
+                if p.get(atom!("boost")).is_some() || !matches!(p.get(atom!("hits")), Some(Val::Num(h)) if *h > 0.0) {
+                    return None;
+                }
+                power += 1.0;
+            }
+        }
+        Some(power)
+    });
+    plain.map_or_else(live, Ok)
 }
 
 /// CREEP-TICK-ORDER.
@@ -99,7 +124,7 @@ pub fn tick(object: &O, scope: &mut RoomScope) -> Result<(), Crash> {
         }
     }
 
-    let moves = movement::move_power(&object.get(atom!("body")))?;
+    let moves = move_power(object, scope.ctx.config.history)?;
     if moves > 0.0 {
         super::_add_fatigue::add_fatigue(object, -2.0 * moves, scope)?;
     }
