@@ -1587,8 +1587,8 @@ pub(crate) fn index_ops(room: RoomIdx, a: &[DocRef], b: &[DocRef], ids: &crate::
     }
 }
 
-/// §3.8 index upkeep for one replaced snapshot: objects (by a seq-ordered merge), presence, mover/terminal/power-creep
-/// room sets.
+/// §3.8 index upkeep for one replaced snapshot: objects (by a seq-ordered merge), presence, flags, mover/terminal/
+/// power-creep room sets.
 fn reindex(w: &mut World, room: RoomIdx, old: &RoomSnapshot) {
     let mut ops = Vec::new();
     index_ops(room, &old.objects, &w.rooms[room as usize].objects, &w.user_ids, &mut ops);
@@ -1626,6 +1626,7 @@ fn apply_index(w: &mut World, room: RoomIdx, old: &RoomSnapshot, ops: Vec<IndexO
             Arc::make_mut(m).insert(room, p.clone());
         }
     }
+    w.index.update_flags(room, old, &new, &w.user_ids);
     let flag = |set: &mut std::collections::BTreeSet<RoomIdx>, on: bool| {
         if on {
             set.insert(room);
@@ -3373,6 +3374,24 @@ pub(crate) mod tests {
         assert_eq!(n[0].get(atom!("message")).and_then(Val::as_str), Some("hello"));
         assert_eq!(n[0].get(atom!("count")).and_then(Val::as_f64), Some(1.0));
         assert_eq!(w.index.presence[U1 as usize].get(&0).map(|p| p.objects), Some(1), "the drop is ownerless; c1 counts");
+    }
+
+    /// `Game.flags` comes from the index, so it has to follow the flags a room was left with, on both ways through P4.
+    #[test]
+    fn install_indexes_flags() {
+        let f = Fixture::new();
+        for from_p3 in [true, false] {
+            let mut w = test_world(&f, vec![snapshot(&[creep("c1", 10, 10, &["move"], "{}", 0, "")])]);
+            let mut tick = |intent: &str| {
+                let prev = w.rooms[0].clone();
+                let r = f.run(&prev, intents(&[(U1, &[("room", intent)])]));
+                install(&mut w, vec![RoomResult { index: from_p3.then(|| (prev, Vec::new())), ..r }]);
+                (w.rooms[0].flags.len(), w.index.flag_rooms(U1).collect::<Vec<_>>(), w.index.flag_rooms(U2).count())
+            };
+            let create = r#"{"createFlag":[{"roomName":"W1N1","name":"a","color":1,"secondaryColor":1,"x":5,"y":5}]}"#;
+            assert_eq!(tick(create), (1, vec![0], 0));
+            assert_eq!(tick("{}"), (1, vec![0], 0));
+        }
     }
 
     /// P4 applies the index changes `process_room` worked out in P3 exactly as its own merge would: a changed owner,

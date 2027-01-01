@@ -257,6 +257,23 @@ fn boxed_raw_memory_keeps_identity_until_save() {
     assert_eq!(off, [r#"1 string "boxed" kept0"#, r#"2 string "boxed" kept1"#, r#"3 string "" kept2"#, r#"5 string "plain" kept3"#]);
 }
 
+/// A flag is in `Game.flags` and the room's list on every tick from the one after it was placed until it is removed.
+#[test]
+fn a_flag_stays_until_it_is_removed() {
+    let bot = r#"
+        let n = 0;
+        module.exports.loop = () => {
+            const room = Object.values(Game.rooms)[0], flag = Game.flags.rally;
+            console.log('probe', ++n, flag ? flag.pos.x : '-', room.find(FIND_FLAGS).map(f => f.name + f.pos.x).join() || '-');
+            if (n === 1) room.createFlag(7, 7, 'rally');
+            if (n === 4 && flag) flag.setPosition(9, 7);
+            if (n === 6 && flag) flag.remove();
+        };
+    "#;
+    let want = ["1 - -", "2 7 rally7", "3 7 rally7", "4 7 rally7", "5 9 rally9", "6 9 rally9", "7 - -", "8 - -"];
+    assert_eq!(probes_both("flags", bot, 8), want);
+}
+
 /// First line that differs, with its neighbour's tag, instead of two walls of text.
 fn assert_same(off: &[String], on: &[String]) {
     for (a, b) in off.iter().zip(on) {

@@ -1035,26 +1035,7 @@ impl WorldIndex {
                 }
             }
         }
-        if !Arc::ptr_eq(&prev.flags, &next.flags) {
-            let users = |f: &[Arc<Obj>]| -> BTreeSet<UserIdx> {
-                f.iter()
-                    .filter_map(|o| match o.get(crate::atom!("user")) {
-                        Some(Val::Str(s)) => Id::new(s).and_then(|id| user_ids.get(&id).copied()),
-                        _ => None,
-                    })
-                    .collect()
-            };
-            let (old, new) = (users(&prev.flags), users(&next.flags));
-            for u in old.difference(&new) {
-                if let Some(s) = self.flag_rooms.get_mut(*u as usize) {
-                    s.remove(&r);
-                }
-            }
-            for &u in &new {
-                self.grow(u as usize + 1);
-                self.flag_rooms[u as usize].insert(r);
-            }
-        }
+        self.update_flags(r, prev, next, user_ids);
         for (set, on) in [(&mut self.movers, next.has_movers), (&mut self.terminal_sends, next.has_terminal_send), (&mut self.power_creep_rooms, next.has_power_creeps)] {
             if on {
                 set.insert(r);
@@ -1064,6 +1045,31 @@ impl WorldIndex {
         }
         if self.room_cost_ns.len() <= r as usize {
             self.room_cost_ns.resize(r as usize + 1, 0);
+        }
+    }
+
+    /// The part of `update_room` that `flag_rooms` needs.
+    pub(crate) fn update_flags(&mut self, r: RoomIdx, prev: &RoomSnapshot, next: &RoomSnapshot, user_ids: &UserIds) {
+        if Arc::ptr_eq(&prev.flags, &next.flags) {
+            return;
+        }
+        let users = |f: &[Arc<Obj>]| -> BTreeSet<UserIdx> {
+            f.iter()
+                .filter_map(|o| match o.get(crate::atom!("user")) {
+                    Some(Val::Str(s)) => Id::new(s).and_then(|id| user_ids.get(&id).copied()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (old, new) = (users(&prev.flags), users(&next.flags));
+        for u in old.difference(&new) {
+            if let Some(s) = self.flag_rooms.get_mut(*u as usize) {
+                s.remove(&r);
+            }
+        }
+        for &u in &new {
+            self.grow(u as usize + 1);
+            self.flag_rooms[u as usize].insert(r);
         }
     }
 
