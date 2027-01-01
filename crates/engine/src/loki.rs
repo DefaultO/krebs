@@ -554,8 +554,7 @@ pub(crate) fn build(db: Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts
     let plain = |coll: &str| -> Arc<[Arc<Obj>]> { db.docs(coll).iter().map(|(_, d)| Arc::new(d.clone())).collect() };
     let market = MarketState::new(orders, plain("market.stats"), transactions, plain("users.money"), plain("users.resources"));
 
-    let mut w = World::new(seed, clock, Compat::new(profile), rooms_meta, terrain, snapshots, users);
-    w.time = game_time;
+    let mut w = World::new_at(game_time, seed, clock, Compat::new(profile), rooms_meta, terrain, snapshots, users);
     w.market = Arc::new(market);
     let tick_rate = env.get(key("tickRate")).and_then(Val::as_f64).map_or(1000, |n| n as u32);
     let paused = env_str("mainLoopPaused").is_some_and(|p| p.trim().parse::<f64>().is_ok_and(|n| n != 0.0));

@@ -57,6 +57,37 @@ fn opts() -> ImportOpts {
     ImportOpts { seed: 999, profile: Profile::Mmo, now_ms: 1, nominal_tick_ms: 1000 }
 }
 
+#[test]
+fn room_access_starts_at_the_imported_tick() {
+    use engine::world::RoomStatus;
+
+    let db = r#"{"collections":[
+        {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":47}}]},
+        {"name":"rooms","data":[
+            {"_id":"W0N0","status":"normal","openTime":99999,"novice":99999},
+            {"_id":"W1N0","status":"normal","openTime":100000},
+            {"_id":"W2N0","status":"normal","openTime":100001}
+        ]},
+        {"name":"rooms.terrain","data":[
+            {"room":"W0N0","terrain":"PLAIN"},{"room":"W1N0","terrain":"PLAIN"},{"room":"W2N0","terrain":"PLAIN"}
+        ]}
+    ]}"#.replace("PLAIN", &"0".repeat(2500));
+    let (mut w, _) = import(&db, &ImportOpts { now_ms: 100000, ..opts() }).unwrap();
+    // The driver uses < for access and > for the closed-room list
+    assert!(w.access.is_accessible(0));
+    assert!(!w.access.is_accessible(1));
+    assert!(!w.access.is_accessible(2));
+    assert_eq!(w.access.status.len(), 1);
+    assert_eq!(w.access.status[&2], (RoomStatus::Closed, Some(100001)));
+
+    // The checkpoint's clock is now anchored one tick before the saved time
+    w.time += 1;
+    let (resumed, _) = import(&export(&w.view(), Profile::Mmo), &opts()).unwrap();
+    assert_eq!(resumed.clock.at(resumed.time), 101000);
+    assert!((0..3).all(|r| resumed.access.is_accessible(r)));
+    assert!(resumed.access.status.is_empty());
+}
+
 /// A generated world with a user carrying every per-user piece, flags, event logs, market docs and an active set:
 /// export → import → export gives the same text (a checkpoint resumes exactly).
 #[test]
