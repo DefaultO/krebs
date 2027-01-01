@@ -1033,7 +1033,7 @@ pub(crate) fn power_creep_docs(v: &WorldView) -> Vec<(u64, DocSrc<'_>)> {
 
 /// One collection's docs as `(loki, doc)` in creation order, as Loki would hold them (None: not a collection).
 pub fn docs<'a>(v: &'a WorldView, coll: &str) -> Option<Vec<(u64, DocSrc<'a>)>> {
-    let live = live_rooms(v);
+    let live = || live_rooms(v);
     let name = |r: RoomIdx| &*v.meta.rooms[r as usize].name;
     let users = || v.users.iter().filter(|u| !is_removed_user(u));
     let numbered = |docs: Vec<&'a Obj>| docs.into_iter().enumerate().map(|(i, d)| (i as u64 + 1, DocSrc::Obj(d))).collect::<Vec<_>>();
@@ -1049,13 +1049,13 @@ pub fn docs<'a>(v: &'a WorldView, coll: &str) -> Option<Vec<(u64, DocSrc<'a>)>> 
                 (u.seq + 1, DocSrc::Own(d))
             })
             .collect(),
-        "rooms" => live.iter().enumerate().map(|(i, &r)| (i as u64 + 1, DocSrc::Obj(&v.rooms[r as usize].info))).collect(),
+        "rooms" => live().iter().enumerate().map(|(i, &r)| (i as u64 + 1, DocSrc::Obj(&v.rooms[r as usize].info))).collect(),
         "rooms.objects" => {
-            let mut objs: Vec<&DocRef> = live.iter().flat_map(|&r| v.rooms[r as usize].objects.iter()).collect();
+            let mut objs: Vec<&DocRef> = live().iter().flat_map(|&r| v.rooms[r as usize].objects.iter()).collect();
             objs.sort_by_key(|d| d.seq);
             seq_docs(objs)
         }
-        "rooms.terrain" => live
+        "rooms.terrain" => live()
             .iter()
             .enumerate()
             .map(|(i, &r)| {
@@ -1066,7 +1066,7 @@ pub fn docs<'a>(v: &'a WorldView, coll: &str) -> Option<Vec<(u64, DocSrc<'a>)>> 
                 (i as u64 + 1, DocSrc::Own(d))
             })
             .collect(),
-        "rooms.flags" => numbered(live.iter().flat_map(|&r| v.rooms[r as usize].flags.iter().map(|f| &**f)).collect()),
+        "rooms.flags" => numbered(live().iter().flat_map(|&r| v.rooms[r as usize].flags.iter().map(|f| &**f)).collect()),
         "users.code" => numbered(users().flat_map(|u| u.code.branches.iter().map(|b| &**b)).collect()),
         "users.console" => numbered(users().flat_map(|u| u.console_queue.iter().rev().map(|c| &**c)).collect()),
         "users.messages" => numbered(users().flat_map(|u| u.inbox.messages.iter().map(|m| &**m)).collect()),
