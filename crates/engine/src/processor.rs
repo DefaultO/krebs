@@ -1623,7 +1623,10 @@ fn apply_index(w: &mut World, room: RoomIdx, old: &RoomSnapshot, ops: Vec<IndexO
     }
     for (u, p) in new.presence.iter() {
         if let Some(m) = presence.get_mut(*u as usize) {
-            Arc::make_mut(m).insert(room, p.clone());
+            // Avoid copying a shared map for a move. A private map needs only the insert lookup
+            if Arc::strong_count(m) == 1 || m.get(&room) != Some(p) {
+                Arc::make_mut(m).insert(room, p.clone());
+            }
         }
     }
     w.index.update_flags(room, old, &new, &w.user_ids);
@@ -3343,6 +3346,28 @@ pub(crate) mod tests {
         assert!(field(0, atom!("date")).as_f64().unwrap() > 7.0);
         assert_eq!((field(1, atom!("count")), field(1, atom!("date"))), (Val::Num(1.0), Val::Num(future)), "dated ahead: untouched");
         assert_eq!(field(2, atom!("count")), Val::Str("41".into()), "$inc is `(doc.count || 0) + 1`");
+    }
+
+    #[test]
+    fn moving_within_a_room_keeps_the_published_presence_map() {
+        let f = Fixture::new();
+        let mut w = test_world(&f, vec![snapshot(&[creep("c1", 10, 10, &["move"], "{}", 0, "")])]);
+        let init = f.run(&w.rooms[0], intents(&[]));
+        install(&mut w, vec![init]);
+        let view = w.view();
+        let old = &view.presence[U1 as usize];
+        assert_eq!(old[&0].vision, 1);
+
+        let moved = f.run(&w.rooms[0], intents(&[(U1, &[("c1", r#"{"move":{"direction":3}}"#)])]));
+        install(&mut w, vec![moved]);
+        assert_eq!(w.rooms[0].objects[0].obj.get(atom!("x")).and_then(Val::as_f64), Some(11.0));
+        assert!(Arc::ptr_eq(old, &w.index.presence[U1 as usize]));
+
+        w.set_room(0, view.rooms[0].clone());
+        assert!(Arc::ptr_eq(old, &w.index.presence[U1 as usize]));
+        w.set_room(0, Arc::new(snapshot(&[])));
+        assert!(!w.index.presence[U1 as usize].contains_key(&0));
+        assert_eq!(old[&0].vision, 1);
     }
 
     /// P4: insert ids/seq, user ops, notifications, index upkeep.

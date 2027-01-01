@@ -1029,9 +1029,9 @@ impl WorldIndex {
             }
             for (u, p) in next.presence.iter() {
                 self.grow(*u as usize + 1);
-                let m = Arc::make_mut(&mut self.presence[*u as usize]);
+                let m = &mut self.presence[*u as usize];
                 if m.get(&r) != Some(p) {
-                    m.insert(r, p.clone());
+                    Arc::make_mut(m).insert(r, p.clone());
                 }
             }
         }
