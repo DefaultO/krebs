@@ -914,6 +914,10 @@ fn insert_docs(
 /// system users are not map data); accessibility as TICK-ACCESSIBLE would compute it; every room due for
 /// roomsForceUpdate (no `nextForceUpdateTime` yet).
 pub fn assemble(spec: &WorldSpec, rooms: Vec<GeneratedRoom>) -> World {
+    assemble_with_compat(spec, rooms, policy::Compat::new(policy::Profile::Private))
+}
+
+fn assemble_with_compat(spec: &WorldSpec, rooms: Vec<GeneratedRoom>, compat: policy::Compat) -> World {
     use crate::world::{AccessSnapshot, EngineConfig, RoomStatus, VClock};
 
     let time = 1;
@@ -921,7 +925,7 @@ pub fn assemble(spec: &WorldSpec, rooms: Vec<GeneratedRoom>) -> World {
     let (x1, y1) = (rooms.iter().map(|r| r.xy.x).max().unwrap_or(-1), rooms.iter().map(|r| r.xy.y).max().unwrap_or(-1));
     let (w, h) = ((x1 - x0 + 1) as u32, (y1 - y0 + 1) as u32);
     let mut grid = vec![0u32; (w * h) as usize];
-    let mut ids = crate::ids::IdGen::new(spec.seed, policy::Profile::Private);
+    let mut ids = IdGen::new(spec.seed, compat.profile);
     let mut next_seq = 0u64;
     let mut objects_index = HashMap::new();
     let mut accessible = vec![0u64; rooms.len().div_ceil(64)];
@@ -952,7 +956,7 @@ pub fn assemble(spec: &WorldSpec, rooms: Vec<GeneratedRoom>) -> World {
     let meta = RoomsMeta { x0, y0, w, h, grid, rooms: metas, world_size };
     let mut terrain = TerrainStore::new(packed);
     terrain.set_blob(&meta, &walled); // updateTerrainData after world creation (TERRAIN-WORLD-BLOB)
-    let mut w = World::new(spec.seed, clock, policy::Compat::new(policy::Profile::Private), meta, terrain, snapshots, Vec::new());
+    let mut w = World::new(spec.seed, clock, compat, meta, terrain, snapshots, Vec::new());
     w.time = time;
     w.config = Arc::new(EngineConfig::default());
     w.access = Arc::new(AccessSnapshot { version: 0, accessible, status });
@@ -964,8 +968,13 @@ pub fn assemble(spec: &WorldSpec, rooms: Vec<GeneratedRoom>) -> World {
 
 /// ARCHITECTURE §11: `generate_rooms` then `assemble`.
 pub fn generate_world(spec: &WorldSpec, pool: &Pool, hooks: &EngineHooks) -> World {
+    generate_world_with_compat(spec, pool, hooks, policy::Compat::new(policy::Profile::Private))
+}
+
+/// Use the world's profile for generated ids from the first room onward, as on checkpoint load
+pub fn generate_world_with_compat(spec: &WorldSpec, pool: &Pool, hooks: &EngineHooks, compat: policy::Compat) -> World {
     assert!(spec.portals.is_none(), "PortalSpec is not implemented (the reference generator has no portals)");
-    assemble(spec, generate_rooms(spec, pool, hooks))
+    assemble_with_compat(spec, generate_rooms(spec, pool, hooks), compat)
 }
 
 // ---- Map edits on a live world (CLI map.*; run as P0 Commands) ----
