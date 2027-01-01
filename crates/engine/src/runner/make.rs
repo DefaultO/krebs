@@ -687,6 +687,55 @@ mod tests {
 
     const CASES: &str = include_str!("../../tests/fixtures/make/cases.ndjson");
     #[test]
+    fn replay_source_harvest_follows_queue_order() {
+        use crate::loki::{import, import_for_replay, ImportOpts};
+        use crate::processor::{install, process_room, TickCtx};
+
+        let opts = ImportOpts { seed: 7, profile: Profile::Private, now_ms: 1000, nominal_tick_ms: 1000 };
+        let db = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":11,"activeRooms":["W1N1"]}}]},
+            {"name":"users","data":[{"_id":"u"}]},
+            {"name":"rooms","data":[{"_id":"W1N1","status":"normal"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[
+                {"_id":"a","type":"creep","user":"u","room":"W1N1","name":"A","x":10,"y":11,"ageTime":200,
+                 "hits":200,"hitsMax":200,"body":[{"type":"work","hits":100},{"type":"carry","hits":100}],"storeCapacity":50,"store":{"energy":0}},
+                {"_id":"b","type":"creep","user":"u","room":"W1N1","name":"B","x":12,"y":11,"ageTime":200,
+                 "hits":200,"hitsMax":200,"body":[{"type":"work","hits":100},{"type":"carry","hits":100}],"storeCapacity":50,"store":{"energy":0}},
+                {"_id":"s","type":"source","room":"W1N1","x":11,"y":10,"energy":1,"energyCapacity":3000,"nextRegenerationTime":200}]},
+            {"name":"rooms.intents","data":[{"room":"W1N1","users":{"u":{"objects":{
+                "b":{"harvest":{"id":"s"}},"a":{"harvest":{"id":"s"}}
+            }}}}]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let (mut normal, report) = import(&db, &opts).unwrap();
+        assert_eq!(report.pending_intents, 1);
+        assert!(save_run(&mut normal, vec![]).buckets.is_empty());
+        for invalid in [r#"{"id":"a"}"#, r#"{"id":"missing"}"#, r#"{"id":"s","x":11}"#, r#"{"id":1}"#] {
+            let bad = db.replace(r#"{"id":"s"}"#, invalid);
+            assert!(import_for_replay(&bad, &opts).is_err_and(|e| e.starts_with("rooms.intents[0]:")));
+        }
+
+        // Miner B has the second room object but the first queued intent for the last energy
+        let mut w = import_for_replay(&db, &opts).unwrap();
+        let bucket = save_run(&mut w, vec![]).buckets.remove(&0).unwrap();
+        let actors: Vec<_> = bucket.users[0].objects.iter().map(|(id, _)| &**id).collect();
+        assert_eq!(actors, ["b", "a"]);
+        let ctx = TickCtx {
+            time: w.time, vnow: w.clock.at(w.time), seed: w.seed, compat: &w.compat, config: &w.config,
+            meta: &w.meta, terrain: &w.terrain, access: &w.access, users: &w.users, user_ids: &w.user_ids,
+            hooks: &Default::default(), order_override: None,
+        };
+        let result = process_room(&ctx, 0, &w.rooms[0], bucket);
+        assert_eq!(result.crashed, None);
+        install(&mut w, vec![result]);
+        let docs = &w.rooms[0].objects;
+        let energy = |i: usize| docs[i].obj.get(atom!("store")).and_then(Val::as_obj).unwrap().get(atom!("energy")).and_then(Val::as_f64);
+        assert_eq!([energy(0), energy(1)], [Some(0.0), Some(1.0)]);
+        assert_eq!(docs[2].obj.get(atom!("energy")), Some(&Val::Num(0.0)));
+        assert!(save_run(&mut w, vec![]).buckets.is_empty());
+    }
+
+    #[test]
     fn replay_merges_queued_moves_once_without_rebilling() {
         use crate::loki::{import, import_for_replay, ImportOpts};
         use crate::processor::{install, process_room, TickCtx};
