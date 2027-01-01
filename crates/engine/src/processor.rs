@@ -1334,11 +1334,22 @@ fn save(scope: RoomScope, prev: &RoomSnapshot, old_room_info: &O, mut activate: 
     out.activate_next = activate;
     if activate && ctx.config.history {
         // saveRoomHistory: `JSON.stringify(objectsToHistory)`, an object keyed by `_id`
-        let map = O::new();
+        // Each new creep or drop gets a fresh id. Keep those keys out of the permanent atom table
+        let mut map = RoomObjects::with_capacity(objects_to_history.len());
         for o in objects_to_history {
-            map.set(Atom::intern(&to_js_string(&o.get(atom!("_id")))), V::Obj(o));
+            map.insert(to_js_string(&o.get(atom!("_id"))), o);
         }
-        out.history = Some(live::stringify(&V::Obj(map)).into());
+        let mut json = String::from("{");
+        for (i, (_, key, o)) in map.order().enumerate() {
+            if i != 0 {
+                json.push(',');
+            }
+            crate::doc::write_str(&mut json, key, false);
+            json.push(':');
+            live::write_json(&mut json, &V::Obj(o.clone()), false);
+        }
+        json.push('}');
+        out.history = Some(json.into());
     }
     let info_changed = !is_equal(&V::Obj(room_info.clone()), &V::Obj(old_room_info.clone()));
 

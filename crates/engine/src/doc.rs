@@ -584,6 +584,21 @@ mod tests {
     }
 
     #[test]
+    fn room_history_does_not_intern_object_ids() {
+        use crate::processor::tests::{creep, intents, snapshot, Fixture};
+
+        let mut f = Fixture::new();
+        f.config.history = true;
+        let id = "fe0cba76598cd21";
+        let doc = creep(id, 10, 10, &["work"], "{}", 0, "");
+        let room = Arc::new(snapshot(std::slice::from_ref(&doc)));
+        let result = crate::processor::process_room(&f.ctx(), 0, &room, intents(&[]));
+        assert_eq!(result.history.unwrap().as_ref(), format!(r#"{{"{id}":{doc}}}"#));
+        let retained = NAMES.lock().unwrap().as_ref().unwrap().contains_key(id);
+        assert!(!retained, "history retained {id} as a permanent property name");
+    }
+
+    #[test]
     fn long_keys_are_not_interned() {
         let long = "k".repeat(OUTSIDE_NAME_BYTES + 1);
         let Val::Obj(o) = Val::from_json(&Json::Obj(vec![(long.clone(), Json::Null), ("x".into(), Json::Null)])) else { panic!() };
