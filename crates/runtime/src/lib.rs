@@ -82,6 +82,11 @@ pub mod timing {
     /// Runs whose outMessage store.rs left to the system isolate.
     pub static STORE_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 
+    /// Read (ns, bytes) per stage between ticks without resetting the run's counters
+    pub fn stage_totals() -> [(u64, u64); STAGES.len()] {
+        std::array::from_fn(|i| (NS[i].load(Relaxed), BYTES[i].load(Relaxed)))
+    }
+
     /// The sums since the last call (and resets them): STAGES, then the probes (`mark(4)` first).
     pub fn take() -> [u64; 10 + PROBES] {
         std::array::from_fn(|i| NS[i].swap(0, Relaxed))
