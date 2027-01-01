@@ -755,11 +755,14 @@ impl GlobalScenario {
         Ok(w)
     }
 
-    /// The owners of the `users.intents` docs in processing (= collection) order. A user order can only
-    /// express it when each owner's docs are adjacent: vanilla runs [a, b, a] as three docs, while
-    /// `GlobalCtx::order_override` ranks users (ORD-POINTS 2), so such a scenario is not replayable.
+    fn intent_users(&self) -> Vec<&str> {
+        self.coll("users.intents").iter().filter_map(|d| str_of(d, "user")).collect()
+    }
+
+    /// The owners in collection order, if a single rank per user can represent that order.
+    /// [`Self::run`] can also replay interleaved documents by their arrival positions
     pub fn intent_owners(&self) -> Result<Vec<&str>, String> {
-        let owners: Vec<&str> = self.coll("users.intents").iter().filter_map(|d| str_of(d, "user")).collect();
+        let owners = self.intent_users();
         if let Some(u) = owners.iter().enumerate().find(|&(i, u)| i > 0 && owners[i - 1] != *u && owners[..i - 1].contains(u)).map(|(_, u)| u) {
             return Err(format!("scenario: users.intents docs of {u} are not adjacent; no user order reproduces that processing order"));
         }
@@ -768,22 +771,15 @@ impl GlobalScenario {
 
     /// Runs `processor::global::run` and returns the outcome, or the panic message.
     pub fn run(&self) -> Result<Json, String> {
-        let owners = self.intent_owners()?;
         let mut w = self.world()?;
-        // The doc order is authoritative; pass it only when it is not ORD-POLICY's (owner rank, stable).
+        let owners = self.intent_users();
         let mut ranked = owners.clone();
         policy::sort_users(self.world_seed, self.game_time, &mut ranked, |u| u);
-        let mut order: Vec<UserIdx> = Vec::new();
-        if owners != ranked {
-            for u in &owners {
-                let i = w.user_ids.get(&Id::new(u).ok_or("scenario: bad user id")?).copied().ok_or("scenario: unknown user")?;
-                if !order.contains(&i) {
-                    order.push(i);
-                }
-            }
-        }
+        // Keep ORD-POLICY when it matches. Otherwise an empty rank map ties all owners in intent_docs.
+        // Scenario documents share from_api, so arrival (the collection position) breaks every tie
+        let order_override: Option<&[UserIdx]> = if owners == ranked { None } else { Some(&[]) };
         let hooks = ProcessorHooks::default();
-        let ctx = processor::global::GlobalCtx { time: self.game_time, vnow: self.clock.at(self.game_time), hooks: &hooks, order_override: if order.is_empty() { None } else { Some(&order) } };
+        let ctx = processor::global::GlobalCtx { time: self.game_time, vnow: self.clock.at(self.game_time), hooks: &hooks, order_override };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| processor::global::run(&mut w, &ctx))).map_err(panic_text)?;
         let activated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.active.take())).map_err(|p| format!("ActiveSet::take {}", panic_text(p)))?;
         Ok(self.outcome(&w, &activated))
@@ -1082,14 +1078,45 @@ mod tests {
     }
 
     #[test]
-    fn split_global_intent_owners_are_not_replayable() {
+    fn split_global_intents_have_no_single_rank_per_user() {
         let g = |docs: &str| {
             let j = format!(r#"{{"kind":"global","worldSeed":"0x1","clock":{{"baseMs":0,"baseTick":0,"nominalTickMs":1000}},"gameTime":5,"db":{{"users.intents":{docs}}}}}"#);
             GlobalScenario::from_json(&Json::parse(&j).unwrap()).unwrap()
         };
         assert_eq!(g(r#"[{"user":"a"},{"user":"a"},{"user":"b"}]"#).intent_owners().unwrap(), ["a", "a", "b"]);
         assert!(g(r#"[{"user":"a"},{"user":"b"},{"user":"a"}]"#).intent_owners().is_err());
-        assert!(g(r#"[{"user":"a"},{"user":"b"},{"user":"b"},{"user":"a"}]"#).run().unwrap_err().contains("not adjacent"));
+        assert!(g(r#"[{"user":"a"},{"user":"b"},{"user":"b"},{"user":"a"}]"#).run().unwrap_err().contains("unknown user"));
+    }
+
+    #[test]
+    fn global_replay_preserves_interleaved_market_intents() {
+        // A posts a buy order, B queues a deal, then A changes the sale price.
+        // market.js checks _skip while collecting deals and reads the price when settling them
+        let input = r#"{
+            "kind":"global","worldSeed":"0x1","clock":{"baseMs":0,"baseTick":0,"nominalTickMs":1000},"gameTime":5,
+            "db":{
+                "users":[{"_id":"a","money":10000,"resources":{"pixel":2}},{"_id":"b","money":10000,"resources":{"pixel":0}}],
+                "market.orders":[{"_id":"old","user":"a","type":"sell","active":true,"resourceType":"pixel","amount":2,"remainingAmount":2,"totalAmount":2,"price":2000}],
+                "users.intents":[
+                    {"user":"a","intents":{"createOrder":[{"type":"buy","resourceType":"pixel","price":1000,"totalAmount":1,"roomName":"undefined"}]}},
+                    {"user":"b","intents":{"createOrder":[{"type":"buy","resourceType":"pixel","price":1000,"totalAmount":2,"roomName":"undefined"}],"deal":[{"orderId":"old","amount":1,"targetRoomName":"undefined"}]}},
+                    {"user":"a","intents":{"changeOrderPrice":[{"orderId":"old","newPrice":1000}]}}
+                ]
+            }
+        }"#;
+        let mut s = GlobalScenario::from_json(&Json::parse(input).unwrap()).unwrap();
+        let check = |s: &GlobalScenario, remaining: f64, changes: &[f64]| {
+            let out = s.run().unwrap();
+            let orders = out.get("market.orders").unwrap().as_array().unwrap();
+            assert_eq!(orders[0].get("remainingAmount").unwrap().as_f64(), Some(remaining));
+            let money = out.get("users.money").unwrap().as_array().unwrap();
+            let actual: Vec<f64> = money.iter().map(|m| m.get("change").unwrap().as_f64().unwrap()).collect();
+            assert_eq!(actual, changes);
+        };
+        check(&s, 1.0, &[-0.05, -0.1, 1.0, -1.0]);
+        // Grouping A's documents marks the order before B's deal, so only the fees remain
+        s.db.iter_mut().find(|(name, _)| name == "users.intents").unwrap().1.swap(1, 2);
+        check(&s, 2.0, &[-0.05, -0.1]);
     }
 
     #[test]

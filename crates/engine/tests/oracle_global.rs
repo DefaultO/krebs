@@ -13,9 +13,6 @@ fn replay(c: &Case) -> Verdict {
     if let Some(crash) = c.result.get("crash").and_then(Json::as_str) {
         return Verdict::Skip(format!("vanilla global stage threw ({crash}): COMPAT-CRASH-GLOBAL"));
     }
-    if let Ok(Err(e)) = GlobalScenario::from_json(&c.scenario).map(|s| s.intent_owners().map(drop)) {
-        return Verdict::Skip(e);
-    }
     verdict(c, || GlobalScenario::from_json(&c.scenario)?.run())
 }
 
