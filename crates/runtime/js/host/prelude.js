@@ -188,6 +188,13 @@
             return [e[0], keys, keys.map(function (k) { return ownDesc(e[0], k); })];
         });
         var heldRooms = null, heldGen = -1;
+        var objectPrototype = Object.prototype, setPrototype = Object.setPrototypeOf;
+
+        function finishInputMap(map) {
+            // The driver's ordinary maps do not carry an own __proto__ key through ExternalCopy
+            delete map.__proto__;
+            setPrototype(map, objectPrototype);
+        }
 
         function same(d, was) {
             return d !== undefined && d.value === was.value && d.get === was.get && d.set === was.set &&
@@ -254,7 +261,14 @@
                 docsOn = false;
                 heldRooms = null;
             }
-            if (!docsOn && plans !== undefined) natives.docsOff();
+            if (!docsOn) {
+                if (plans !== undefined) natives.docsOff();
+                // ExternalCopy creates own data properties even if a previous tick installed prototype setters
+                roomObjects = {__proto__: null};
+                userObjects = {__proto__: null};
+                rooms = {__proto__: null};
+                roomEventLog = {__proto__: null};
+            }
             if (setupList) {
                 objectList = docsOn ? [] : null;
                 listedRooms = {__proto__: null};
@@ -334,6 +348,12 @@
             }
             for (i = 0; i < roomDocs.length; i++) rooms[roomDocs[i][1]._id] = roomDocs[i][1];
 
+            if (!docsOn) {
+                finishInputMap(roomObjects);
+                finishInputMap(userObjects);
+                finishInputMap(rooms);
+                finishInputMap(roomEventLog);
+            }
             var data = {
                 userObjects: userObjects,
                 user: meta.user,
