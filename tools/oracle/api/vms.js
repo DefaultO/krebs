@@ -188,7 +188,7 @@ class OurVM {
                 }
                 return undefined;
             },
-            // mapgrid.js:68-121 for one accessible room
+            // runtime-driver.js reads four 6-bit counts, starting with the top edge
             gridData(x, y) {
                 const name = (x < 0 ? 'W' + (-x - 1) : 'E' + x) + (y < 0 ? 'N' + (-y - 1) : 'S' + y);
                 if (!w.accessibleRooms.includes(name)) return undefined;
@@ -198,9 +198,9 @@ class OurVM {
                 for (const d in dirs) {
                     let [cx, cy, dx, dy] = dirs[d], n = 0;
                     for (let i = 0; i < 50; i++, cx += dx, cy += dy) if (t[cy * 50 + cx] == 0) n++;
-                    if (n > 0) out[d] = n;
+                    out[d] = n;
                 }
-                return intoContext(ctx, out);
+                return out.t | (out.r << 6) | (out.b << 12) | (out.l << 18);
             },
             marketOrders(rt) {
                 const o = own(W.oracleData(w).market.orders, rt);
