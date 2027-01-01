@@ -190,3 +190,110 @@ fn global_oracle() {
 fn global_fuzz() {
     fuzz("global", "global.js", replay);
 }
+
+#[test]
+fn global_power_writes_preserve_runner_order() {
+    use engine::cron::{cronjobs::run_job, CronCtx};
+    use engine::doc::Val;
+    use engine::processor::global::{run, GlobalCtx};
+    use engine::runner::{build_input, make::users_to_run};
+    use engine::world::{GlobalIntentsDoc, World};
+
+    let input = r#"{
+      "kind":"global","worldSeed":"0x1","clock":{"baseMs":0,"baseTick":0,"nominalTickMs":1000},"gameTime":5,
+      "db":{
+        "rooms":[{"_id":"W1N1","status":"normal"},{"_id":"W1N2","status":"normal"}],
+        "rooms.objects":[{"_id":"spawn","room":"W1N1","user":"a","type":"spawn","x":25,"y":25},
+                         {"_id":"spawnB","room":"W1N2","user":"b","type":"spawn","x":25,"y":25}],
+        "users":[{"_id":"a","cpu":20,"active":1,"cpuAvailable":100,"power":100000,"powerExperimentationTime":99999},
+                 {"_id":"b","power":100000,"cpu":20,"active":1,"cpuAvailable":100}],
+        "users.power_creeps":[
+          {"_id":"aa","user":"a","name":"one","className":"operator","level":0,"spawnCooldownTime":0},
+          {"_id":"ab","user":"a","name":"two","className":"operator","level":0,"spawnCooldownTime":0},
+          {"_id":"ac","user":"a","name":"three","className":"operator","level":0,"spawnCooldownTime":0},
+          {"_id":"ad","user":"a","name":"four","className":"operator","level":0,"spawnCooldownTime":0},
+          {"_id":"ba","user":"b","name":"beta","className":"operator","level":0,"spawnCooldownTime":0},
+          {"_id":"bb","user":"b","name":"due","className":"operator","level":0,"spawnCooldownTime":0,"deleteTime":7500}],
+        "users.intents":[{"user":"a","intents":{
+          "createPowerCreep":[{"name":"new1","className":"operator"},{"name":"new2","className":"operator"}],
+          "renamePowerCreep":[{"id":"ab","name":"temp"},{"id":"ad","name":"FOUR"},{"id":"ab","name":"TWO"}]}}]
+      }}"#;
+    let scenario = GlobalScenario::from_json(&Json::parse(input).unwrap()).unwrap();
+    let mut w = scenario.world().unwrap();
+    let stage = |w: &mut World| {
+        let ctx = GlobalCtx { time: w.time, vnow: w.clock.at(w.time), hooks: &Default::default(), order_override: None };
+        run(w, &ctx);
+        w.time += 1;
+    };
+    let queue = |w: &mut World, user, text| {
+        let intents = Val::from_json(&Json::parse(text).unwrap()).as_obj().unwrap().clone();
+        w.global_intents.push(GlobalIntentsDoc { user, from_api: false, arrival: 0, intents });
+    };
+    let (jobs, _) = users_to_run(&w, w.time);
+    assert_eq!(jobs.len(), 2);
+    let job = jobs.iter().find(|j| j.user == 0).unwrap();
+    let roster = |w: &World| {
+        let meta = Json::parse(&build_input(w, job).meta).unwrap();
+        let pcs = meta.get("powerCreeps").unwrap().as_object().unwrap();
+        pcs.iter().map(|(_, pc)| pc.get("name").unwrap().as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    let scan = |w: &World| {
+        let outcome = scenario.outcome(w, &[]);
+        let pcs = outcome.get("users.power_creeps").unwrap().as_array().unwrap();
+        pcs.iter().map(|pc| pc.get("name").unwrap().as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+
+    // bulk.js merges repeated updates by first touch and writes inserts last
+    stage(&mut w);
+    let expected = ["new2", "new1", "FOUR", "TWO", "one", "three"];
+    assert_eq!(roster(&w), expected);
+    assert_eq!(roster(&w.fork()), expected);
+    assert_eq!(scan(&w), ["one", "TWO", "three", "FOUR", "beta", "due", "new1", "new2"]);
+
+    queue(&mut w, 1, r#"{"renamePowerCreep":[{"id":"ba","name":"BETA"}]}"#);
+    stage(&mut w);
+    assert_eq!(scan(&w)[4], "BETA");
+    assert_eq!(roster(&w), expected);
+
+    // A bulk remove preserves the surviving order. The cron uses removeWhere and rebuilds the index
+    queue(&mut w, 0, r#"{"deletePowerCreep":[{"id":"ab"}]}"#);
+    stage(&mut w);
+    assert_eq!(roster(&w), ["new2", "new1", "FOUR", "one", "three"]);
+    let mut ctx = CronCtx::new(w.seed, w.time, w.clock.at(w.time), "deletePowerCreeps");
+    run_job("deletePowerCreeps", &mut w, &mut ctx).unwrap();
+    assert_eq!(scan(&w), ["one", "three", "FOUR", "BETA", "new1", "new2"]);
+    assert_eq!(roster(&w), ["one", "three", "FOUR", "new1", "new2"]);
+}
+
+#[test]
+fn storage_power_creep_writes_follow_batch_order() {
+    use engine::coll::{write, Write};
+    use engine::doc::Val;
+
+    let input = r#"{"kind":"global","worldSeed":"0x1","clock":{"baseMs":0,"baseTick":0,"nominalTickMs":1000},
+        "gameTime":5,"db":{"users":[{"_id":"a"}],"users.power_creeps":[{"_id":"aa","user":"a"},{"_id":"ab","user":"a"}]}}"#;
+    let scenario = GlobalScenario::from_json(&Json::parse(input).unwrap()).unwrap();
+    let mut w = scenario.world().unwrap();
+    let pc = |id: &str| {
+        let text = format!(r#"{{"_id":"{id}","user":"a"}}"#);
+        Val::from_json(&Json::parse(&text).unwrap()).as_obj().unwrap().clone()
+    };
+    let mut orphan = pc("af");
+    orphan.set(engine::atom!("user"), Val::Str("missing".into()));
+    let writes = vec![
+        Write::Insert(orphan),
+        Write::Replace("af".into(), pc("af")),
+        Write::Insert(pc("ac")),
+        Write::Insert(pc("ad")),
+        Write::Replace("ab".into(), pc("ab")),
+        Write::Replace("ac".into(), pc("ac")),
+        Write::Insert(pc("ae")),
+        Write::Remove("ae".into()),
+    ];
+    write(&mut w, "users.power_creeps", writes).unwrap();
+    let roster: Vec<_> = w.users[0].power_creeps.iter().map(|d| d.id().as_str().to_string()).collect();
+    assert_eq!(roster, ["ac", "ab", "ad", "aa"]);
+    let mut by_seq = w.users[0].power_creeps.to_vec();
+    by_seq.sort_by_key(|d| d.seq);
+    assert_eq!(by_seq.iter().map(|d| d.id().as_str().to_string()).collect::<Vec<_>>(), ["aa", "ab", "ac", "ad"]);
+}

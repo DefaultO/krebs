@@ -376,18 +376,17 @@ pub(crate) fn apply(w: &mut World, ops: Ops) {
     }
 
     if !ops.users_power_creeps.is_empty() {
-        let mut pcs = SeqStore::new(&w.users.iter().flat_map(|u| u.power_creeps.iter().cloned()).collect::<Vec<_>>());
+        let docs = w.users.iter().flat_map(|u| u.power_creeps.iter().cloned()).collect();
+        let mut pcs = SeqStore { docs, inserts: Vec::new(), adaptive: Some(w) };
         bulk::apply(&mut pcs, ops.users_power_creeps);
-        let all = pcs.finish(w);
+        let docs = pcs.docs;
         let mut per_user: Vec<Vec<DocRef>> = vec![Vec::new(); w.users.len()];
-        for d in all.iter() {
-            let owner = d.obj.get(atom!("user")).and_then(Val::as_str).and_then(Id::new).and_then(|id| w.user_ids.get(&id).copied());
-            if let Some(u) = owner {
-                per_user[u as usize].push(d.clone());
+        for d in docs {
+            if let Some(u) = crate::coll::user_of(w, &d.obj) {
+                per_user[u as usize].push(d);
             }
         }
-        for (u, mut docs) in per_user.into_iter().enumerate() {
-            docs.sort_by_key(|d| d.seq);
+        for (u, docs) in per_user.into_iter().enumerate() {
             let unchanged = docs.len() == w.users[u].power_creeps.len() && docs.iter().zip(w.users[u].power_creeps.iter()).all(|(a, b)| Arc::ptr_eq(a, b));
             if !unchanged {
                 w.users[u] = Arc::new(UserState { power_creeps: docs.into(), ..crate::processor::clone_user(&w.users[u]) });
@@ -396,42 +395,56 @@ pub(crate) fn apply(w: &mut World, ops: Ops) {
     }
 }
 
-/// A collection kept in seq order (market.orders, transactions, users.power_creeps). Inserts get seq and, unless
-/// they carry one, `_id`, in call order (§3.7).
-struct SeqStore {
+/// Creation sequence is independent of the adaptive user index on users.power_creeps
+struct SeqStore<'w> {
     docs: Vec<DocRef>,
     inserts: Vec<Obj>,
-    changed: bool,
+    adaptive: Option<&'w mut World>,
 }
 
-impl SeqStore {
-    fn new(docs: &[DocRef]) -> SeqStore {
-        SeqStore { docs: docs.to_vec(), inserts: Vec::new(), changed: false }
+impl SeqStore<'_> {
+    fn new(docs: &[DocRef]) -> Self {
+        Self { docs: docs.to_vec(), inserts: Vec::new(), adaptive: None }
     }
 
     fn finish(self, w: &mut World) -> Arc<[DocRef]> {
         let SeqStore { mut docs, inserts, .. } = self;
-        for mut o in inserts {
-            ensure_id(w, &mut o);
-            let seq = w.next_seq;
-            w.next_seq += 1;
-            docs.push(Doc::new(seq, o));
+        for o in inserts {
+            docs.push(Self::inserted(w, o));
         }
         docs.into()
     }
+
+    fn inserted(w: &mut World, mut doc: Obj) -> DocRef {
+        ensure_id(w, &mut doc);
+        let seq = w.next_seq;
+        w.next_seq += 1;
+        Doc::new(seq, doc)
+    }
 }
 
-impl DocStore for SeqStore {
+impl DocStore for SeqStore<'_> {
     fn doc_mut(&mut self, id: &Id) -> Option<&mut Obj> {
-        let d = self.docs.iter_mut().find(|d| d.id() == *id)?;
-        self.changed = true;
-        Some(Arc::make_mut(d).obj_mut())
+        let mut i = self.docs.iter().position(|d| d.id() == *id)?;
+        if self.adaptive.is_some() {
+            self.docs[..=i].rotate_right(1);
+            i = 0;
+        }
+        Some(Arc::make_mut(&mut self.docs[i]).obj_mut())
     }
     fn remove(&mut self, id: &Id) {
         self.docs.retain(|d| d.id() != *id);
     }
     fn insert(&mut self, doc: Obj) {
-        self.inserts.push(doc);
+        // Direct storage batches can update another power creep after an insert
+        if let Some(w) = self.adaptive.as_deref_mut() {
+            let d = Self::inserted(w, doc);
+            if crate::coll::user_of(w, &d.obj).is_some() {
+                self.docs.insert(0, d);
+            }
+        } else {
+            self.inserts.push(doc);
+        }
     }
 }
 

@@ -1111,7 +1111,12 @@ function dbRequest(collectionName, method, argsArray) {
     }
     if (method == 'removeWhere') {
         var found = collection.find(argsArray[0]);
-        commit(collectionName, found.map(d => ({ op: 'remove', id: d._id })));
+        if (collectionName === 'users.power_creeps') {
+            // Unlike a single bulk remove, removeWhere rebuilds the user index even for zero matches
+            natives.write(collectionName, JSON.stringify(found.map(d => ({ op: 'remove', id: d._id, removeWhere: true }))));
+        } else {
+            commit(collectionName, found.map(d => ({ op: 'remove', id: d._id })));
+        }
         return undefined;
     }
     if (method == 'clear') {
