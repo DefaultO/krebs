@@ -247,17 +247,21 @@ fn per_user(w: &mut World, coll: &str, ops: Vec<DbOp>) {
 
 /// rooms.flags: per-room lists, the room from the doc's `room` (a replace may move a doc).
 fn flags(w: &mut World, ops: Vec<DbOp>) {
-    let find = |w: &World, id: &Id| -> Option<(usize, usize)> {
-        w.rooms.iter().enumerate().find_map(|(r, s)| s.flags.iter().position(|d| id_of(d).as_ref() == Some(id)).map(|i| (r, i)))
-    };
     let mut drafts: std::collections::BTreeMap<usize, Vec<Arc<Obj>>> = std::collections::BTreeMap::new();
     for op in ops {
+        // Earlier writes in this batch can move a flag or shift its position within a room
+        let find = |id: &Id| {
+            w.rooms.iter().enumerate().find_map(|(r, s)| {
+                let flags = drafts.get(&r).map_or(s.flags.as_ref(), Vec::as_slice);
+                flags.iter().position(|d| id_of(d).as_ref() == Some(id)).map(|i| (r, i))
+            })
+        };
         let draft = |drafts: &mut std::collections::BTreeMap<usize, Vec<Arc<Obj>>>, w: &World, r: usize| -> Vec<Arc<Obj>> {
             drafts.remove(&r).unwrap_or_else(|| w.rooms[r].flags.to_vec())
         };
         match op {
             DbOp::Replace(id, doc) => {
-                let Some((r, i)) = find(w, &id) else { continue };
+                let Some((r, i)) = find(&id) else { continue };
                 let mut docs = draft(&mut drafts, w, r);
                 let dest = str_of(&doc, "room").and_then(|n| exact_room(w, n)).map(|d| d as usize).unwrap_or(r);
                 if dest == r {
@@ -272,7 +276,7 @@ fn flags(w: &mut World, ops: Vec<DbOp>) {
                 }
             }
             DbOp::Remove(id) => {
-                let Some((r, i)) = find(w, &id) else { continue };
+                let Some((r, i)) = find(&id) else { continue };
                 let mut docs = draft(&mut drafts, w, r);
                 docs.remove(i);
                 drafts.insert(r, docs);
