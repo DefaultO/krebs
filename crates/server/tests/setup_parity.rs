@@ -176,6 +176,28 @@ fn scenario(dir: &Path, bot: &str, more: &[(&str, &str)]) -> String {
     file.to_str().unwrap().to_string()
 }
 
+#[test]
+fn bench_memory_counts_the_players_in_the_input_world() {
+    let dir = Dir::new("input-memory");
+    let file = scenario(&dir.0, "module.exports.loop = function () {};", &[]);
+    // A zero-tick copy never runs player VMs
+    bench(&dir.0, false, 0, &["--scenario", &file, "--save", "state", "--bots", "1000", "--max-memory-mb", "39"]);
+
+    for (input, want) in [
+        (vec!["--load", "state", "--warmup", "0", "--ticks", "1"], "2 bots need about 40 MB"),
+        (vec!["--scenario", &file, "--tile", "2", "--warmup", "1", "--ticks", "0"], "4 bots need about 80 MB"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_krebs"))
+            .current_dir(&dir.0)
+            .args(["bench", "--bots", "0", "--max-memory-mb", "39"])
+            .args(input)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && error.contains(want), "expected {want}, got {}: {error}", out.status);
+    }
+}
+
 fn on_the_world(name: &str, bot: &str, more: &[(&str, &str)], ticks: u32) -> (Vec<String>, Vec<String>) {
     let dir = Dir::new(name);
     let file = scenario(&dir.0, bot, more);

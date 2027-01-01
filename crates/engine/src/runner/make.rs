@@ -35,6 +35,16 @@ pub const BUCKET_ERROR: &str = "Script execution has been terminated: CPU bucket
 /// `cpu: 'error'` in a `user:<id>/cpu` push (make.js:263-266, 306): `TickReport.cpu` carries numbers only.
 pub const CPU_ERROR: u32 = u32::MAX;
 
+// driver/lib/index.js:145 users.find({$and: [{active: {$ne: 0}}, {cpu: {$gt: 0}}]})
+fn eligible(d: &Obj) -> bool {
+    loki_ne_zero(d.get(atom!("active"))) && loki_cmp(d.get(atom!("cpu")), 0.0, false, true)
+}
+
+/// Players that may need a VM in this world, including those waiting out a penalty or a negative bucket
+pub fn potential_runners(w: &World) -> usize {
+    w.users.iter().enumerate().filter(|(i, u)| eligible(&u.doc) && has_objects(w, *i as UserIdx)).count()
+}
+
 /// Eligibility `active != 0 && cpu > 0` with Loki operator semantics, RUN-SKIP penalty, CPU-NEGATIVE-SKIP,
 /// RUN-DEACTIVATE. Skipped users get their `RunOutput` directly.
 pub fn users_to_run(w: &World, time: u64) -> (Vec<RunJob>, Vec<RunOutput>) {
@@ -43,8 +53,7 @@ pub fn users_to_run(w: &World, time: u64) -> (Vec<RunJob>, Vec<RunOutput>) {
     let (mut jobs, mut skipped) = (Vec::new(), Vec::new());
     for (i, u) in w.users.iter().enumerate() {
         let (i, d) = (i as UserIdx, &*u.doc);
-        // vanilla: driver/lib/index.js:145 users.find({$and: [{active: {$ne: 0}}, {cpu: {$gt: 0}}]})
-        if !(loki_ne_zero(d.get(atom!("active"))) && loki_cmp(d.get(atom!("cpu")), 0.0, false, true)) {
+        if !eligible(d) {
             continue;
         }
         // vanilla: make.js:125 getUserData runs before data.js:103 (the deactivation check)
@@ -715,6 +724,23 @@ mod tests {
 
     fn lines() -> impl Iterator<Item = Json> {
         CASES.lines().map(|l| expand(&Json::parse(l).unwrap()))
+    }
+
+    #[test]
+    fn potential_runners_include_temporary_skips() {
+        let users = Json::parse(
+            r#"[{"_id":"idle","active":0,"cpu":100},{"_id":"npc","active":1,"cpu":0},
+                {"_id":"run","active":1,"cpu":100},{"_id":"skip","active":1,"cpu":100,"skipTicksPenalty":2},
+                {"_id":"debt","active":1,"cpu":100,"cpuAvailable":-1}]"#,
+        )
+        .unwrap();
+        let mut w = world(users.as_array().unwrap(), &[], None);
+        assert_eq!(users_to_run(&w, 1).0.len(), 1);
+        assert_eq!(potential_runners(&w), 3);
+        w.index.presence[3] = Arc::default();
+        assert_eq!(potential_runners(&w), 2);
+        w.index.presence[2] = Arc::default();
+        assert_eq!(potential_runners(&w), 1);
     }
 
     /// TICK-GET-USERS over lokijs 1.5.9 `$ne`/`$gt` with every value kind a JSON doc can hold; the LPT job order
