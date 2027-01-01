@@ -1051,18 +1051,9 @@ pub fn remove_room(w: &mut World, room_name: &str) -> Result<(), String> {
     let rooms = m.rooms.iter().enumerate().map(|(i, x)| RoomMeta { name: x.name.clone(), xy: x.xy, removed: x.removed || i == r as usize }).collect();
     w.meta = Arc::new(RoomsMeta { x0: m.x0, y0: m.y0, w: m.w, h: m.h, grid, rooms, world_size: m.world_size });
 
-    for d in w.rooms[r as usize].objects.iter() {
-        w.index.objects.remove(&d.id());
-    }
-    for p in w.index.presence.iter_mut().filter(|p| p.contains_key(&r)) {
-        Arc::make_mut(p).remove(&r);
-    }
-    w.index.movers.remove(&r);
-    w.index.terminal_sends.remove(&r);
-    w.index.power_creep_rooms.remove(&r);
     w.manual_intents.retain(|i| i.0 != r);
     w.replay_rooms.remove(&r);
-    w.rooms[r as usize] = fresh_snapshot(Obj::new(), Vec::new(), w.rooms[r as usize].processed_at);
+    w.set_room(r, fresh_snapshot(Obj::new(), Vec::new(), w.rooms[r as usize].processed_at));
 
     let mk = &w.market;
     let stats: Vec<_> = mk.stats.iter().filter(|o| o.get(atom!("room")).and_then(Val::as_str) != Some(room_name)).cloned().collect();
@@ -1500,11 +1491,18 @@ mod tests {
 
     #[test]
     fn remove_and_add_rooms() {
+        use crate::coll::{write, Write::Insert};
+
         let mut w = generate_world(&spec(-1..0, -1..0, 6), &Pool::new(4), &EngineHooks::default());
         let r = room_idx(&w.meta, "W9N9").unwrap();
         let ids: Vec<Id> = w.rooms[r as usize].objects.iter().map(|d| d.id()).collect();
         assert!(!ids.is_empty() && ids.iter().all(|id| w.index.objects.contains_key(id)));
+        write(&mut w, "users", vec![Insert(obj(&[(atom!("_id"), s("u"))]))]).unwrap();
+        let flag = |room, data| Insert(obj(&[(atom!("room"), s(room)), (atom!("user"), s("u")), (atom!("data"), s(data))]));
+        write(&mut w, "rooms.flags", vec![flag("W9N9", "A~1~1~5~5"), flag("W9N8", "B~1~1~6~6")]).unwrap();
+        assert!(w.index.flag_rooms(0).any(|room| room == r));
         remove_room(&mut w, "W9N9").unwrap();
+        assert_eq!(w.index.flag_rooms(0).collect::<Vec<_>>(), [room_idx(&w.meta, "W9N8").unwrap()]);
         assert!(ids.iter().all(|id| !w.index.objects.contains_key(id)));
         assert!(w.meta.rooms[r as usize].removed && w.rooms[r as usize].objects.is_empty());
         assert_eq!(room_idx(&w.meta, "W9N9"), None);
