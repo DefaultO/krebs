@@ -809,7 +809,13 @@ pub fn memory_segment_get(req: &Request, ctx: &ApiCtx) -> Response {
     let u = auth!(ctx);
     let Some(id) = segment_id(req.param("segment").map(|s| Json::Str(s.into())).as_ref()) else { return Response::error("invalid segment ID") };
     match ctx.published.get().users[u as usize].segments.get(&id) {
-        Some(d) => Response::ok(obj(vec![("data", Json::Str(d.to_string_lossy()))])),
+        Some(d) => {
+            // A bot can store unpaired UTF-16 units that Rust strings cannot represent
+            let mut body = String::from(r#"{"ok":1,"data":"#);
+            d.write_json_quoted(&mut body);
+            body.push('}');
+            Response::text(200, "application/json; charset=utf-8", &body)
+        }
         None => Response::ok(Json::Null),
     }
 }
@@ -1375,6 +1381,26 @@ mod tests {
         respawn_user(&mut w, fake::ALICE).unwrap();
         assert_eq!(str_field(&w.rooms[2].info, "status"), Some("normal"));
         assert!(w.env.status_dirty);
+    }
+
+    #[test]
+    fn segment_get_keeps_unpaired_utf16_units() {
+        let (ctx, _h) = fake::ctx(Some(fake::ALICE));
+        let mut world = fake::world();
+        let value = util::jsstr::JsStr::Utf16([0xd800, 34, 10, 92, 0xdc00].into());
+        edit_user(&mut world, fake::ALICE, |u| {
+            Arc::make_mut(&mut u.segments).insert(7, value);
+        });
+        ctx.published.set(fake::view(&world));
+        let req = Request {
+            method: "GET".into(), path: "/api/user/memory-segment".into(),
+            query: vec![("segment".into(), "7".into())], headers: vec![], body: vec![],
+        };
+        // Compare the wire JSON before parsing it into Rust strings
+        let res = memory_segment_get(&req, &ctx);
+        assert_eq!(res.status, 200);
+        assert_eq!(res.header("Content-Type"), Some("application/json; charset=utf-8"));
+        assert_eq!(String::from_utf8(res.body).unwrap(), r#"{"ok":1,"data":"\ud800\"\n\\\udc00"}"#);
     }
 
     #[test]
