@@ -57,6 +57,67 @@ fn opts() -> ImportOpts {
     ImportOpts { seed: 999, profile: Profile::Mmo, now_ms: 1, nominal_tick_ms: 1000 }
 }
 
+#[test]
+fn storage_reserves_copied_user_ids() {
+    use engine::coll::{write, Write::Insert};
+
+    let db = r#"{"collections":[{"name":"users","data":[{"_id":"old","username":"Original"}]}]}"#;
+    for profile in [Profile::Private, Profile::Mmo] {
+        let (base, _) = import(db, &ImportOpts { profile, ..opts() }).unwrap();
+        // The sibling generates the same ids as the destination, without any explicit inserts
+        let mut sibling = base.fork();
+        let fresh = || Insert(obj(r#"{"username":"Fresh"}"#));
+        let docs = write(&mut sibling, "users", vec![Insert(obj(r#"{"username":"Copied"}"#)), fresh()]).unwrap();
+        let copied = || Insert(docs[0].clone());
+        let next = sibling.ids.next();
+
+        for (case, calls, order) in [
+            ("separate", vec![vec![copied()], vec![fresh()]], [0, 1, 2]),
+            ("explicit first", vec![vec![copied(), fresh()]], [0, 1, 2]),
+            ("generated first", vec![vec![fresh(), copied()]], [0, 2, 1]),
+        ] {
+            let mut w = base.fork();
+            for batch in calls {
+                write(&mut w, "users", batch).unwrap();
+            }
+            assert_eq!(w.users.len(), 3, "{profile:?} {case}");
+            assert_eq!(w.user_ids.len(), 3, "{profile:?} {case}");
+            for (i, j) in order.into_iter().enumerate() {
+                let expected = &sibling.users[j];
+                assert_eq!(w.users[i].doc, expected.doc, "{profile:?} {case}");
+                assert_eq!(w.user_ids.get(&expected.id), Some(&(i as u32)), "{profile:?} {case}");
+            }
+            assert_eq!(w.ids.next(), next, "{profile:?} {case}");
+        }
+    }
+}
+
+#[test]
+fn storage_reserves_only_inserted_ids_and_preserves_gaps() {
+    use engine::coll::{write, Write};
+
+    let (base, _) = import(r#"{"collections":[{"name":"users","data":[]}]}"#, &opts()).unwrap();
+    let mut ids = base.ids.clone();
+    let (first, second, third) = (ids.next(), ids.next(), ids.next());
+    let copied = |id| Write::Insert(obj(&format!(r#"{{"_id":"{id}"}}"#)));
+    let new = || Write::Insert(Obj::new());
+    let mut w = base.fork();
+    for coll in ["rooms.objects", "rooms", "rooms.intents"] {
+        assert!(write(&mut w, coll, vec![new(), copied(first)]).is_err());
+    }
+    for coll in ["users.code", "users.power_creeps", "rooms.flags"] {
+        write(&mut w, coll, vec![copied(first)]).unwrap();
+    }
+    write(&mut w, "users", vec![Write::Remove(first.as_str().into())]).unwrap();
+    let rows = write(&mut w, "market.orders", vec![new(), copied(second), new()]).unwrap();
+    assert_eq!((rows.len(), w.market.orders.len()), (3, 3));
+    for ((row, stored), id) in rows.iter().zip(w.market.orders.iter()).zip([first, second, third]) {
+        assert_eq!(row.get(Atom::intern("_id")).and_then(Val::as_str), Some(id.as_str()));
+        assert_eq!(stored.id(), id);
+    }
+    assert_eq!(w.ids.next(), ids.next());
+}
+
 /// A generated world with a user carrying every per-user piece, flags, event logs, market docs and an active set:
 /// export → import → export gives the same text (a checkpoint resumes exactly).
 #[test]
