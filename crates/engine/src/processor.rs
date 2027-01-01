@@ -2982,6 +2982,29 @@ pub(crate) mod tests {
         assert_eq!(r.stats, vec![(U1, atom!("creepsLost"), 1.0)]);
     }
 
+    #[test]
+    fn fatigue_recovery_reads_a_live_move_part() {
+        let mut f = Fixture::new();
+        f.config.history = false;
+        let c = creep("c1", 10, 10, &["move"], "{}", 0, "").replace(r#""fatigue":0"#, r#""fatigue":10"#);
+        let prev = snapshot(&[c]);
+        let fatigue = |f: &Fixture| {
+            let result = f.run(&prev, intents(&[]));
+            assert!(result.crashed.is_none());
+            obj_of(&doc(&result, "c1").unwrap()).get(atom!("fatigue")).and_then(Val::as_f64).unwrap()
+        };
+        assert_eq!(fatigue(&f), 8.0);
+        f.hooks.pre_tick.push(|scope| {
+            let creep = scope.room_objects.get("c1").unwrap();
+            let V::Arr(body) = creep.get(atom!("body")) else { unreachable!() };
+            let V::Obj(part) = body.get(0) else { unreachable!() };
+            part.set(atom!("boost"), V::str("XZHO2"));
+        });
+        assert_eq!(fatigue(&f), 2.0);
+        f.config.history = true;
+        assert_eq!(fatigue(&f), 2.0);
+    }
+
     /// movement.js:204-251 and _add-fatigue.js: cost 2 per non-MOVE part on plain (10 on swamp, 1 on a
     /// road), then −2 per MOVE part.
     #[test]
