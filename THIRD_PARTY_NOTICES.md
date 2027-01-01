@@ -53,8 +53,8 @@ author's local copy of these projects. It is not published.
 | [Node.js](https://nodejs.org) | 22 | MIT | `crates/runtime/js/cli/inspect.js` is a port of part of `lib/internal/util/inspect.js`. |
 | [PathFinding.js](https://github.com/qiao/PathFinding.js), as @screeps/pathfinding | 0.4.17 | MIT | The `Node` constructor in `crates/runtime/js/driver/mapgrid.js`. The rest of that library is not included. |
 | [xxscreeps](https://github.com/laverdet/xxscreeps) | commit d1e3bad | ISC | Design reference only, see section 4. |
-| [rusty_v8](https://github.com/denoland/rusty_v8) | crate `v8` 152.2.0 | MIT | `vendor/v8`, the Rust bindings to V8. |
-| [V8](https://v8.dev) | 15.2.124.1 | BSD-3-Clause | Runs the bots. Compiled into the Krebs program. |
+| [rusty_v8](https://github.com/denoland/rusty_v8) | crate `v8` 158.1.0 | MIT | `vendor/v8`, the Rust bindings to V8. |
+| [V8](https://v8.dev) | 15.8.62.23 | BSD-3-Clause | Runs the bots. Compiled into the Krebs program. |
 
 Test fixtures under `crates/*/tests/fixtures` are recorded output of the projects above, mostly the official Screeps code run
 on made-up worlds with made-up players. They are covered by the same notices.
@@ -239,7 +239,7 @@ SOFTWARE.
 
 ## 9. V8 and what it compiles in
 
-The Krebs program links V8 15.2.124.1 as a static library. Krebs's release builds compile it from source, with the small
+The Krebs program links V8 15.8.62.23 as a static library. Krebs's release builds compile it from source, with the small
 changes in `tools/v8-ptrcomp.patch`. V8's own source is not in this repository: `tools/v8-ptrcomp.ps1` fetches it from the
 published `v8` crate.
 
@@ -2064,38 +2064,51 @@ Unicode-3.0 in section 10.
 | `bitflags` | 2.13.2 | MIT | Copyright (c) 2014 The Rust Project Developers |
 | `calendrical_calculations` | 0.2.4 | Apache-2.0 | Copyright 2023 The Unicode Consortium |
 | `core_maths` | 0.1.1 | MIT | Copyright (c) 2024 Robert Bastian |
-| `diplomat-runtime` | 0.16.0 (V8: 0.15.1) | MIT | Copyright (c) 2022 The Diplomat Developers |
-| `either` | 1.16.0 (V8) | MIT | Copyright (c) 2015 the `either` contributors |
-| `icu_calendar` | 2.3.0 (V8: 2.2.1) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
-| `icu_calendar_data` | 2.3.0 (V8: 2.2.0) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
-| `icu_collections` | 2.2.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
-| `icu_locale` | 2.2.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
-| `icu_locale_core` | 2.3.0 (V8: 2.2.0) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
-| `icu_locale_data` | 2.2.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
-| `icu_locale_fallback` | 2.3.0 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
-| `icu_locale_fallback_data` | 2.3.0 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
-| `icu_provider` | 2.3.1 (V8: 2.2.0) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
-| `ixdtf` | 0.6.6 (V8: 0.6.5) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `diplomat-runtime` | 0.16.0 (V8: 0.16.1) | MIT | Copyright (c) 2022 The Diplomat Developers |
+| `either` | 1.18.0 (V8) | MIT | Copyright (c) 2015 the `either` contributors |
+| `fixed_decimal` | 0.7.3 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_calendar` | 2.3.0 (V8: 2.4.0) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_calendar_data` | 2.3.0 (V8: 2.4.0) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_capi` | 2.4.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_collections` | 2.4.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_decimal` | 2.4.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_decimal_data` | 2.4.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_locale` | 2.4.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_locale_core` | 2.3.0 (V8: 2.4.0) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_locale_data` | 2.4.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_locale_fallback` | 2.3.0 (V8: 2.4.0) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_locale_fallback_data` | 2.3.0 (V8: 2.4.0) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_normalizer` | 2.4.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_normalizer_data` | 2.4.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_pattern` | 0.5.1 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_plurals` | 2.4.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_plurals_data` | 2.4.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_provider` | 2.3.1 (V8: 2.4.0) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `icu_provider_adapters` | 2.4.0 (V8) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `ixdtf` | 0.6.6 (V8: 0.6.7) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
 | `libm` | 0.2.16 | MIT | Copyright (c) 2018 Jorge Aparicio; Copyright © 2005-2020 Rich Felker, et al. |
-| `litemap` | 0.8.3 (V8: 0.8.2) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `litemap` | 0.8.3 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
 | `num-traits` | 0.2.19 | MIT | Copyright (c) 2014 The Rust Project Developers |
-| `potential_utf` | 0.1.6 (V8: 0.1.5) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `potential_utf` | 0.1.6 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
 | `resb` | 0.1.2 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
-| `serde` | 1.0.229 (V8: 1.0.228) | MIT | Copyright Erick Tryzelaar, David Tolnay |
-| `serde_core` | 1.0.229 (V8: 1.0.228) | MIT | Copyright Erick Tryzelaar, David Tolnay |
-| `smallvec` | 1.16.3 | MIT | Copyright (c) 2018 The Servo Project Developers |
+| `ryu` | 1.0.23 (V8) | Apache-2.0 | Copyright 2018 Ulf Adams; Copyright David Tolnay |
+| `serde` | 1.0.229 | MIT | Copyright Erick Tryzelaar, David Tolnay |
+| `serde_core` | 1.0.229 | MIT | Copyright Erick Tryzelaar, David Tolnay |
+| `smallvec` | 1.16.3 (V8: 1.16.2) | MIT | Copyright (c) 2018 The Servo Project Developers |
 | `stable_deref_trait` | 1.2.1 | MIT | Copyright (c) 2017 Robert Grosse |
 | `strck` | 1.0.0 | MIT | Copyright 2022 Quinn Okabayashi |
-| `temporal_capi` | 0.2.6 (V8: 0.2.4) | MIT | Copyright (c) 2024 Boa |
-| `temporal_rs` | 0.2.6 (V8: 0.2.4) | MIT | Copyright (c) 2024 Boa |
-| `timezone_provider` | 0.2.6 (V8: 0.2.4) | MIT | Copyright (c) 2024 Boa |
-| `tinystr` | 0.8.4 (V8: 0.8.3) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `temporal_capi` | 0.2.6 | MIT | Copyright (c) 2024 Boa |
+| `temporal_rs` | 0.2.6 | MIT | Copyright (c) 2024 Boa |
+| `timezone_provider` | 0.2.6 | MIT | Copyright (c) 2024 Boa |
+| `tinystr` | 0.8.4 (V8: 0.8.5) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `utf16_iter` | 1.0.5 (V8) | MIT | Copyright Mozilla Foundation; Henri Sivonen |
 | `utf8_iter` | 1.0.4 (V8) | MIT | Copyright Henri Sivonen |
-| `writeable` | 0.6.4 (V8: 0.6.3) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
-| `yoke` | 0.8.3 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `write16` | 1.0.0 (V8) | MIT | Copyright Mozilla Foundation |
+| `writeable` | 0.6.4 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `yoke` | 0.8.3 (V8: 0.8.4) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
 | `zerofrom` | 0.1.8 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
-| `zerotrie` | 0.2.5 (V8: 0.2.4) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
-| `zerovec` | 0.11.8 (V8: 0.11.6) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `zerotrie` | 0.2.5 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
+| `zerovec` | 0.11.8 (V8: 0.11.9) | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
 | `zoneinfo64` | 0.3.0 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. |
 
 Crates marked "V8" are compiled into the V8 library from V8's own copy, and the version shown is V8's.

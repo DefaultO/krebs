@@ -17,6 +17,12 @@ var natives = global._natives;
 
 exports.natives = natives;
 
+// How many times evalCode has run a module as a script, other than the main loop's fixed line: game.js's
+// makeCopyConstants wants to know when one has.
+const mainLoop = '(function __module(module,exports){ module.exports.loop();\n})(__module, __module.exports)';
+var scriptsRun = 0;
+exports.scriptsRun = () => scriptsRun;
+
 // J3 (§6.7): the world and market natives map.js, structures.js and market.js read in place of runtimeData's
 // accessibleRooms, mapGrid, roomStatusData and market maps; looked up on the natives object at call time.
 // gridData's counts arrive packed (6 bits each, t r b l from bit 0); the object is made here, fresh per call.
@@ -109,6 +115,9 @@ exports.evalCode = function(module, globals, returnValue, timeout, scriptCachedD
                 };
             }
 
+            if(runtimeCache[module.user].modules[module.name].script !== mainLoop) {
+                scriptsRun++;
+            }
             result = natives.compileAndRun(runtimeCache[module.user].modules[module.name].script, options.filename,
                 options.timeout, module.name === '__mainLoop' ? 'loop' : 'module');
         }

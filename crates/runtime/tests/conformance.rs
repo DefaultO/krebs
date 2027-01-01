@@ -743,7 +743,8 @@ fn thousand_isolates() {
     // slow still fails. The memory bound is the same everywhere.
     let limit = if shared_machine() { 60.0 } else { 5.0 };
     assert!(elapsed.as_secs_f64() < limit, "{elapsed:?}, the limit is {limit} s");
-    assert!(per_vm_mb <= 5.0, "{per_vm_mb} MB per VM");
+    // V8 15.8 takes 5.05 MB for a VM where 15.2 took 4.97 (the opt-in build, same test, same machine).
+    assert!(per_vm_mb <= 5.2, "{per_vm_mb} MB per VM");
 }
 
 /// Host overhead of one run of a bot doing nothing (fixture prelude, no objects), on a warm VM.

@@ -44,8 +44,9 @@ What holds a bot to that is V8, and nothing else:
   uses is built without it.
 - **So a bug in V8 could mean code running as your Windows user.** If a bot can reach a memory bug in V8, it may be able to
   run programs on your PC with everything your account can touch: this folder, your Steam Web API key, your documents.
-  Nobody has shown such a bug in the V8 Krebs uses, but V8 gets them regularly, and the risk grows as this library falls
-  behind V8's fixes.
+  This is not only theory. The V8 in Krebs 0.3.1 and earlier has two bugs that Chrome's makers marked as used in attacks
+  before they fixed them, CVE-2026-85046 and CVE-2026-87491, and plain bot code reaches the first. V8 gets such bugs
+  regularly, and the risk grows as this library falls behind V8's fixes.
 
 With the bare mod, players' bots run only in match servers. A match server is a process of its own, so a bot that crashes
 or stalls one ends that match and not your server. It still runs as your Windows user, so this does not help against a bug
@@ -102,39 +103,56 @@ So: only join servers of people you trust, and tell people that before they join
 
 ### Following V8 security releases
 
-Krebs pins V8 exactly: the crate `v8` `=152.2.0` in `crates/runtime/Cargo.toml`, which is V8 15.2.124.1
+Krebs pins V8 exactly: the crate `v8` `=158.1.0` in `crates/runtime/Cargo.toml`, which is V8 15.8.62.23
 (`vendor/v8/v8/include/v8-version.h`), and a library pinned by tag and sha256 in `tools/v8-download.bat`. Nothing updates
 these or says when they fall behind, so a person has to look.
 
 1. Once a week, and before every release, read the Stable Channel Update posts on
    <https://chromereleases.googleblog.com/> and note every fix listed under V8.
 2. Compare them with the pinned version. Chrome's posts name the Chrome version, and V8's major and minor numbers follow it,
-   so V8 15.2 is Chrome 152.
+   so V8 15.8 is Chrome 158. Chrome says "an exploit for CVE-... exists in the wild" of a bug that is used in attacks, in a
+   sentence of its own, away from the list of fixes.
 3. See whether a newer `v8` crate has the fix, on <https://crates.io/crates/v8> and in the releases of
    <https://github.com/denoland/rusty_v8>.
 4. If a bug a bot can reach is public and the pinned version does not have the fix, rebuild as below. Until the new library
    is out, tell hosts to run only bots they trust.
 
-Last looked on 2026-11-13. The newest `v8` crate was still 152.2.0, so there was nothing to move to. From the first update
-after Chrome 152 went stable (152.0.7977.75, 2026-09-01) to 157.0.8103.78 (2026-11-11), Chrome's Stable Channel Update
-posts for desktop list 92 fixes in V8, 73 of them rated High, and none marked as used in attacks. Which of them the pinned
-V8 needs was not worked out: some are for code newer than it. Take it that some apply, and keep to bots you trust.
+Last looked on 2027-01-01, when Krebs moved from the crate 152.2.0 (V8 15.2.124.1) to 158.1.0, the newest. From
+152.0.7977.75 (2026-09-01) to 159.0.8154.112 (2026-12-17), Chrome's Stable Channel Update posts for desktop list 177 fixes
+in V8. Each was looked up by its bug number in V8's history. 91 of them came after 15.2.124.1 and are in 15.8.62.23, and two
+of those were marked as used in attacks:
+
+- CVE-2026-85046, a type confusion, fixed in Chrome 152.0.7977.82 (2026-09-03). `Array.prototype.sort` was inlined for
+  arrays of mixed elements kinds (V8 commit `94c34b200`, bug 542403045). Plain JavaScript reaches it.
+- CVE-2026-87491, an out of bounds write, fixed in Chrome 153.0.8010.36 (2026-09-08), in how WebAssembly looks for a
+  property of its own on an object (V8 commit `74a4cfde7`, bug 543557673).
+
+V8 15.2.124.1 has neither fix, so every Krebs up to 0.3.1 has both bugs. V8 15.8.62.23 has both fixes, checked in its
+source. An earlier version of this page said that none of the fixes was marked as used in attacks. That was wrong.
+
+The pinned V8 is behind again already. 81 of the 177 came after 15.8.62.23, 51 of them rated High, and none is marked as
+used in attacks. 51 of the 81 are on V8's own 15.8 branch, at 15.8.62.84, and no crate has them yet. The last 5 of the 177
+name a bug that no commit mentions, so it is not known which side they are on. So keep to bots you trust.
 
 ### Rebuilding and republishing the library
 
 These steps come from `tools/v8-ptrcomp.ps1`, `tools/v8-download.bat` and `vendor/v8`.
 
-1. **Pick the version.** Change `v8 = "=152.2.0"` in `crates/runtime/Cargo.toml`.
+1. **Pick the version.** Change `v8 = "=158.1.0"` in `crates/runtime/Cargo.toml`.
 2. **Update `vendor/v8`.** It is that crate without its V8 tree. Carry over Krebs's changes, which are marked `chitin:` in
-   `vendor/v8/build.rs` and `vendor/v8/src/binding.cc`: a cage per isolate, and a version string of its own. A third, in
-   `vendor/v8/src/isolate.rs`, only renames a call that newer Rust warns about, and can go once the crate has done the
-   same. Compare it with the published crate of the old version first, in case anything else has changed.
+   `vendor/v8/build.rs` and `vendor/v8/src/binding.cc`: a version string of its own, and a group of its own for every new
+   isolate. The cage for each group is the crate's feature `v8_enable_multi_cage`, which `runtime/ptrcomp` turns on. A
+   third, in `vendor/v8/src/isolate.rs`, only renames a call that newer Rust warns about, and can go once the crate has
+   done the same. Compare it with the published crate of the old version first, in case anything else has changed.
 3. **Update the pins in `tools/v8-ptrcomp.ps1`.** The crate's address and sha256; the `icudtl.dat` commit and sha256, and the
-   `chromium_crates_io` commit and digest, both at the commits the new `v8/DEPS` pins. Check that `tools/v8-ptrcomp.patch`
-   still applies. A changed patch makes the script extract the sources again.
+   `chromium_crates_io` commit and digest, both at the commits the new `v8/DEPS` pins; and the V8 commit, for the two parts
+   of `v8/tools` that the build needs and the crate leaves out. If a later crate leaves out more, the build stops at the
+   missing file. Check that `tools/v8-ptrcomp.patch` still applies. A changed patch makes the script extract the sources
+   again. The four sha256 pins in `tools/v8-env.sh` are those of the crate's own libraries for Linux and macOS.
 4. **Record a new builtins profile.** `tools/v8-ptrcomp.profile` is tied to one V8 and its GN args, and a changed builtin
    aborts the build. `docs/ARCHITECTURE.md` section 2.9 has the recipe. Set `v8_enable_builtins_profiling` in `GN_ARGS` while
-   recording, and the script then leaves the old profile out.
+   recording, and the script then leaves the old profile out. One library can record this profile and the next one:
+   `GN_ARGS="v8_enable_builtins_profiling=true chrome_pgo_phase=1"`.
 5. **Record a new C++ profile.** `tools\v8-ptrcomp.profdata` holds the counts V8's C++ is compiled with, and is worth about
    a tenth of a tick. Old counts do not stop a build: the compiler drops those that no longer fit and says nothing, so the
    gain goes quietly. `docs/ARCHITECTURE.md` section 2.9 has the recipe: a build with `GN_ARGS=chrome_pgo_phase=1` in a
@@ -150,6 +168,11 @@ These steps come from `tools/v8-ptrcomp.ps1`, `tools/v8-download.bat` and `vendo
    `cargo test --workspace --release --features runtime/ptrcomp -j 4 --no-fail-fast`. A new V8 can also add a new way to make
    memory outside the allocator, as resizable buffers did, and these tests only know the old ways. Read the release notes
    for anything new on `ArrayBuffer` or `WebAssembly.Memory`, and add it to `LOCK_BUFFERS` in `crates/runtime/src/host.rs`.
+   Time it against the old library with `krebs bench`, world by world: one bot with a big world, many small ones, many big
+   ones. A new V8 can slow down one of them only, as 15.8 did twice: with writes through the global object
+   (`makeCopyConstants` in `crates/runtime/js/engine/game/game.js`) and by compiling dropped functions again sooner
+   (docs/ARCHITECTURE.md, "What V8 15.8 compiles more often"; `--trace-opt` shows it). Give the program high priority while
+   you time it, or the other programs on the machine decide the result.
 9. **Publish.** Gzip the library as `rusty_v8.lib.gz` and take its sha256: the pin is the hash of the `.gz`. Gzip the
    profile as `v8-ptrcomp.profdata.gz`, whose pin is the sha256 of the file before it was gzipped. Put those same two files
    in a release with a new tag on both GitHub and Gitea, at `DefaultO/krebs/releases/download/<tag>/`.

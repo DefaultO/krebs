@@ -19,8 +19,8 @@ and changed only through an interface PR (§14.1). Hardware: target 16C/32T, 64 
 1. **One process, in-memory authoritative world, no DB/IPC on the hot path.** ~90 % of vanilla tick time is IPC/DB/JSON (01 §18).
 2. **Vanilla barriers: runners(T) → rooms(T) → global(T) → time++ → TICK-ACCESSIBLE → CRON-STAGE → publish.** 01 §19.1 requires them; any user can target any room, so per-room readiness degenerates to the barrier and would hide ≤ 5 % of a tick.
 3. **One `util::pool::Pool` (logical cores) runs both parallel phases; the runner phase uses `runner.threads` loops, default = physical cores.** Phases never overlap; physical-core default keeps thread-CPU billing free of SMT inflation.
-4. **One V8 isolate per player, `v8::SharedIsolate`, locked by whichever worker runs it.** v8 152.2 supports it (`locker.rs`); migration is not a global reset. M1: shared LPT queue; M5: home-worker affinity + steal-largest.
-5. **Pointer compression off by default; `tools/v8-ptrcomp.ps1` builds V8 from source with it (`runtime/ptrcomp`), a 4 GB cage per isolate.** The crate's ptrcomp puts all isolates in one 4 GB cage and has no IsolateGroup API, so `vendor/v8` gives every isolate a group of its own (`src/binding.cc`, `build.rs`); no prebuilt library exists. Its builtins are laid out by a profile of our own workload (builtins PGO), and its compilers keep optimized code off the global `Memory` cell that every tick replaces (§2.9).
+4. **One V8 isolate per player, `v8::SharedIsolate`, locked by whichever worker runs it.** The `v8` crate supports it (`locker.rs`); migration is not a global reset. M1: shared LPT queue; M5: home-worker affinity + steal-largest.
+5. **Pointer compression off by default; `tools/v8-ptrcomp.ps1` builds V8 from source with it (`runtime/ptrcomp`), a 4 GB cage per isolate.** The crate's ptrcomp puts all isolates in one 4 GB cage unless its feature `v8_enable_multi_cage` is on, and even then only an isolate made in a group of its own gets its own cage, so `vendor/v8` makes that group for every isolate (`src/binding.cc`); no prebuilt library exists. Its builtins are laid out by a profile of our own workload (builtins PGO), and its compilers keep optimized code off the global `Memory` cell that every tick replaces (§2.9).
 6. **Startup snapshot = lodash 3.10.1 + our game-API bundle + JS-mod game slots, built at boot and kept in memory, never read from disk; natives are installed per isolate by `_init(natives)` and then deleted.** Isolate creation in ms; no external-reference table.
 7. **World data reaches isolates as one immutable ASCII JSON blob per room snapshot (`Arc<[u8]>` → `String::new_external_onebyte_raw`, zero copy, shared by every viewer) plus a small per-user meta JSON; JS parses with the captured `JSON.parse` and runs the mirrored `game.js` eagerly.** V8's parser is the fastest object builder; fresh raw objects every tick are vanilla-observable (02 §3.8).
 8. **Each document caches its ASCII JSON (`OnceLock`); a room's text is the concatenation of cached docs (FROZEN).** Serialization follows changed objects, not viewers. The text is put together only for a VM that parses the room whole (§6.6): one that held the room is sent its changed docs alone. A doc's place in the text follows from the lengths of the docs before it, should lazy per-object materialization (M5) want it.
@@ -255,7 +255,7 @@ Targets (gates for WP19, measured by `tools/bench`):
 | `c_r` | — | ≤ 20 µs woken idle room; ≤ 300 µs RCL8 room with ~600 objects |
 | `oᵢ` with no objects, no bot code | — | ≤ 150 µs |
 | P5 global with 1000 trading players | — | ≤ 5 ms |
-| isolate creation from snapshot | — | 1000 in < 5 s; baseline ≤ 5 MB each |
+| isolate creation from snapshot | — | 1000 in < 5 s; baseline ≤ 5.2 MB each (5.05 with V8 15.8, 4.97 with 15.2) |
 
 **Measured capacity** (2026-10-25; i9-11900K, 8 cores/16 threads, 32 GB; 8 runner threads). `chitin bench --scenario
 <screeps-sim e10s30-e30s50> --tile N --ticks 200 --warmup 50`: N copies of that region's three bots, each
@@ -337,6 +337,15 @@ from the scenario's start, 4 rounds: Σ bot CPU −5%, ms/tick within noise (86.
 machine meanwhile, which makes the platform threads' compiles cost the runners more, so on a quiet machine the gain is
 likely smaller. The default build against this one, same conditions, 4 rounds: 287.6 → 211.0 ms/tick (−27%).
 
+**What V8 15.8 compiles more often.** A full GC drops the optimized code of a function none of whose closures is alive.
+V8 15.2 left such a function's interrupt budget where it was, so it ran in Sparkplug for a long while. 15.8 resets the
+budget (V8 commit `285b7d9f1149`), and Maglev compiles it again after some 30 calls. Bots make their closures anew every
+tick, so a full GC often finds none alive: on the world of 27 players Maglev compiled ~22,000 functions in 60 ticks where
+15.2 compiled ~7,000, and V8's four platform threads did a quarter less of the scavenger's work.
+`tools/v8-ptrcomp.patch` puts 15.2's way back (`mark-compact.cc`): ~8,000. Only the opt-in build has that; the crate's own
+libraries for Linux and macOS do not. `--osr-from-maglev=1`, set in `init_v8` for every build, is the second part: 15.2's
+rule for replacing a running loop by TurboFan code. Neither changes what JS sees.
+
 **Young generation (opt-in).** The other way to keep a tick's data from being promoted is a young generation that holds
 a whole run. `CHITIN_V8_FLAGS=--max-semi-space-size=8` (vs the ivm formula's 2 MB), 3 interleaved rounds: ms/tick
 203.4 → 191.6 (−6%), Σ bot CPU −3%, process memory +450 MB (+18%); 16 MB: −10%, −6% and +1.1 GB (+45%). The flag
@@ -353,18 +362,18 @@ would give part of it back. Megamorphic load/store stubs are ~13% of the whole p
 generic loads ~4%: game objects of one class take many maps because the lazy getters add their `_x` properties in the
 order the player reads them (`Object.keys` shows it), plus the bots' own code.
 
-**Pointer compression (opt-in build).** v152.2.0 publishes no Windows `_ptrcomp` build, and V8's default shared cage
-puts all isolates in one 4 GB reservation. `tools/v8-ptrcomp.ps1` builds V8 from source with
-`v8_enable_pointer_compression_shared_cage=false` and `v8__Isolate__New` passing `IsolateGroup::Create()` (a cage per
-isolate), 8 interleaved rounds: ms/tick 201.3 → 183.0 (−9%), P1 −11%, Σ bot CPU −5.5% (input parse −11%, Game setup
-−15%, player loop −10%), VM heaps physical 1540 → 1183 MB (−23%), process memory 2557 → 2286 MB (−11%), address space
-59 → 196 GB (4 GB per isolate). Conformance passes, `thousand_isolates` too. Players see it: `getHeapStatistics()`
-reports smaller sizes under the same `heap_size_limit`, so a bot holds more before the limit. The recipe adds what the
-crate leaves out (`third_party/icu/common/icudtl.dat` and `third_party/rust/chromium_crates_io` at the commits
-`v8/DEPS` pins, checked by sha256) and a real Python (V8's ICU step fails under the Store alias); the crate's build
-script downloads Chromium's clang and Rust toolchains; ~40 min. Its version is `…-rusty-ptrcomp`: a startup snapshot
-from the other library would kill the process (`magic_number_` CHECK), and the version is both in the snapshot cache
-key and what `StartupData::is_valid` compares.
+**Pointer compression (opt-in build).** The `v8` crate publishes no Windows `_ptrcomp` build, and V8's default shared
+cage puts all isolates in one 4 GB reservation. `tools/v8-ptrcomp.ps1` builds V8 from source with
+`v8_enable_pointer_compression_shared_cage=false` (the crate's feature `v8_enable_multi_cage`) and `v8__Isolate__New`
+passing `IsolateGroup::Create()` (a cage per isolate), 8 interleaved rounds: ms/tick 201.3 → 183.0 (−9%), P1 −11%, Σ
+bot CPU −5.5% (input parse −11%, Game setup −15%, player loop −10%), VM heaps physical 1540 → 1183 MB (−23%), process
+memory 2557 → 2286 MB (−11%), address space 59 → 196 GB (4 GB per isolate). Conformance passes, `thousand_isolates`
+too. Players see it: `getHeapStatistics()` reports smaller sizes under the same `heap_size_limit`, so a bot holds more
+before the limit. The recipe adds what the crate leaves out (`third_party/icu/common/icudtl.dat` and
+`third_party/rust/chromium_crates_io` at the commits `v8/DEPS` pins, and two parts of `v8/tools`, checked by sha256)
+and a real Python (V8's ICU step fails under the Store alias); the crate's build script downloads Chromium's clang and
+Rust toolchains; ~40 min. Its version is `…-rusty-ptrcomp`: a startup snapshot from the other library would kill the process (`magic_number_`
+CHECK), and the version is both in the snapshot cache key and what `StartupData::is_valid` compares.
 
 **Builtins PGO (in the opt-in build).** mksnapshot takes branch hints and block order for V8's builtins (ICs,
 interpreter handlers, the built-in methods) from `tools/v8-ptrcomp.profile`: block counts recorded in the 27 VMs on the
@@ -379,7 +388,7 @@ or GN arg change needs a new profile: build through the recipe with `GN_ARGS=v8_
 `CHITIN_V8_FLAGS=--turbo-profiling-output=<dir>/b.log chitin bench --load <grown world> --ticks 100 --warmup 50`
 (the bench disposes its VMs at the end; `tools/v8-ptrcomp.patch` makes V8 write `b.log.<n>` per isolate instead of
 truncating one file it never closes), and turn the concatenated logs into the profile with V8's
-`tools/builtins-pgo/get_hints.py` (not in the crate; from tag 15.2.124.1), default thresholds.
+`tools/builtins-pgo/get_hints.py` (not in the crate; from the tag of the V8 in use), default thresholds.
 
 **C++ PGO (in the opt-in build, from the library `v8-152.2.0-fast-2`).** The builtins are a part of V8's machine code. The
 rest is C++: the collectors, the IC and property runtime, JSON, the compilers. Clang lays that out and inlines it by
@@ -403,6 +412,12 @@ was not measured), too large for the repository: it is `v8-ptrcomp.profdata.gz` 
 fetches it when `tools\v8-ptrcomp.profdata` is not there and checks its sha256. A file that is there is used as it is, so
 a new recording goes in by that name. The build also wants `vendor/v8/chrome/build/win64.pgo.txt` to exist, which the
 script sees to.
+One instrumented library can record both profiles: build with
+`GN_ARGS="v8_enable_builtins_profiling=true chrome_pgo_phase=1"` and set `LLVM_PROFILE_FILE` and `CHITIN_V8_FLAGS` for the
+same runs. The library `v8-158.1.0-fast` was recorded that way, on a late world of one bot (400 ticks), 30 generated bots
+(150 ticks) and the grown world of 27 players (150 ticks). Record on all of these: without the grown world the builtins
+profile covers 549 builtins, with it 651. Write that profile with LF line ends. A change to `tools/v8-ptrcomp.profile`
+alone rebuilds in a minute, one to the counts or the sources rebuilds all of V8.
 
 **Room processing** (same bench, 27 players: 429 rooms per tick, ≈ 105 objects each). A room cost 554 µs of CPU, on 16
 threads with 15.2 busy, so 15.6 ms of tick. The time went to converting every doc into the live heap and freeing it
@@ -1264,7 +1279,7 @@ backend's real 60 s timer (CLK-NOTIFY).
 
 ## 6. Runtime (V8)
 
-### 6.1 What v8 152.2.0 provides (checked in the crate source)
+### 6.1 What v8 158.1.0 provides (checked in the crate source)
 
 * `unsafe OwnedIsolate::try_into_shared()` → `SharedIsolate`; `lock()` → `Locker`. Rules: no `Weak` handles, no
   cppgc, the isolate must be current, and every locking thread must be created after `V8::initialize`.
@@ -1277,7 +1292,8 @@ backend's real 60 s timer (CLK-NOTIFY).
   `new_external_twobyte`. ValueSerializer/ValueDeserializer. `add_near_heap_limit_callback`,
   `get_heap_statistics`, `low_memory_notification`, `set_microtasks_policy`, `perform_microtask_checkpoint`,
   `set_promise_reject_callback`, ArrayBuffer backing stores from Rust memory (no sandbox in the default build).
-* Not provided: a per-isolate CPU clock or platform clock override (⇒ OS FFI meter, JS-level `Date`), IsolateGroup.
+* Not provided: a per-isolate CPU clock or platform clock override (⇒ OS FFI meter, JS-level `Date`).
+* `IsolateGroup` is there since 15.8, but Krebs makes the groups in `binding.cc` (2.9), so no caller can forget one.
 
 ### 6.2 Runtime API (`crates/runtime/src/lib.rs` + `crates/engine/src/runner/mod.rs`, FROZEN)
 
@@ -1965,7 +1981,7 @@ harness), `sockets_1000` (1000 SockJS clients × 2 rooms at 10 ticks/s: broadcas
 ## 13. Source tree
 
 ```
-Cargo.toml                       workspace: util, pathfinder, engine, runtime, backend, server; v8 =152.2.0 only in runtime
+Cargo.toml                       workspace: util, pathfinder, engine, runtime, backend, server; v8 =158.1.0 only in runtime
 krebs.example.json               config (util::json): host/ports, world, compat, runner, persist, mods, auth
 crates/util/src/
   base64 deflate json num rng sha1 (existing)
@@ -2024,7 +2040,7 @@ tools/
   oracle/lib/{rng,vclock,loki-update,ivm-shim,fake-driver}.js   oracle/gen/*.js   oracle/{processor,global,cron}.js
   oracle/api/**  oracle/record/**  oracle/golden/**
   bots/m1/main.js   bench/**   smoke/**
-vendor/v8/                       the v8 152.2.0 crate without its V8 tree (v8-ptrcomp.ps1 adds it); a cage per isolate
+vendor/v8/                       the v8 158.1.0 crate without its V8 tree (v8-ptrcomp.ps1 adds it); a cage per isolate
 docs/ARCHITECTURE.md  docs/spec/*  docs/parity-status.md (generated)
 ```
 
@@ -2127,7 +2143,7 @@ WP01, WP02} → WP11 integration.
 1. Eager Game construction above ~2.5 µs/object ⇒ unbilled overhead > 30 % of ΣB: WP19 measures, WP20 lazy path.
 2. External-string retention and V8 external-memory GC pressure across 1000 isolates: WP08 counters, WP19 governor.
 3. SMT billing inflation if `runner.threads` > physical cores: WP19 decides after measurement (default physical).
-4. V8 15.2 vs node 22's V8 12.4 (new builtins bots may feature-detect, stack/error texts): WP08 conformance, WP18 smoke.
+4. V8 15.8 vs node 22's V8 12.4 (new builtins bots may feature-detect, stack/error texts): WP08 conformance, WP18 smoke.
 5. Live-heap load cost for 600-object rooms (`from_val` of every doc): WP09 `proc_room` bench; fallback = convert docs
    on first access by id, prescan reading only `type`.
 6. Base-order assumption (01/11 open question 1): WP03 recorder confirms on captured official ticks.

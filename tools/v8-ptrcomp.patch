@@ -1,11 +1,12 @@
 diff --git a/v8/src/compiler/js-native-context-specialization.cc b/v8/src/compiler/js-native-context-specialization.cc
 --- a/v8/src/compiler/js-native-context-specialization.cc
 +++ b/v8/src/compiler/js-native-context-specialization.cc
-@@ -43,6 +43,8 @@
+@@ -42,7 +42,9 @@
+ #include "src/objects/elements-kind.h"
  #include "src/objects/feedback-vector.h"
  #include "src/objects/heap-number.h"
- #include "src/objects/property-details.h"
 +#include "src/objects/property-cell-inl.h"
+ #include "src/objects/property-details.h"
 +#include "src/objects/string-inl.h"
  #include "src/objects/string.h"
  #include "src/objects/tagged-field.h"
@@ -20,7 +21,7 @@ diff --git a/v8/src/compiler/js-native-context-specialization.cc b/v8/src/compil
 +  // accesses stay on the generic IC, which follows the new cell.
 +  Tagged<Name> raw_name = property_cell.object()->name();
 +  if (IsString(raw_name) &&
-+      Cast<String>(raw_name)->IsEqualTo(base::StaticCharVector("Memory"),
++      Cast<String>(raw_name)->IsEqualTo(base::StaticOneByteVector("Memory"),
 +                                        broker()->local_isolate_or_isolate())) {
 +    return NoChange();
 +  }
@@ -30,9 +31,9 @@ diff --git a/v8/src/compiler/js-native-context-specialization.cc b/v8/src/compil
 diff --git a/v8/src/execution/isolate.cc b/v8/src/execution/isolate.cc
 --- a/v8/src/execution/isolate.cc
 +++ b/v8/src/execution/isolate.cc
-@@ -6831,13 +6831,20 @@ void Isolate::DumpAndResetStats() {
- void Isolate::DumpAndResetBuiltinsProfileData() {
+@@ -6855,13 +6855,20 @@ void Isolate::DumpAndResetBuiltinsProfileData() {
    if (BasicBlockProfiler::Get()->HasData(this)) {
+ #ifndef V8_FUZZILLI
      if (v8_flags.turbo_profiling_output) {
 -      FILE* f = std::fopen(v8_flags.turbo_profiling_output, "w");
 +      // chitin: every isolate's counts to a file of its own (<output>.<n>),
@@ -56,13 +57,40 @@ diff --git a/v8/src/execution/isolate.cc b/v8/src/execution/isolate.cc
      } else {
        StdoutStream out;
        BasicBlockProfiler::Get()->Print(this, out);
+diff --git a/v8/src/heap/mark-compact.cc b/v8/src/heap/mark-compact.cc
+--- a/v8/src/heap/mark-compact.cc
++++ b/v8/src/heap/mark-compact.cc
+@@ -3254,8 +3254,6 @@ void MarkCompactCollector::ClearNonLiveReferences() {
+         JSDispatchTable& jdt = isolate->js_dispatch_table();
+         Tagged<Code> compile_lazy =
+             heap_->isolate()->builtins()->code(Builtin::kCompileLazy);
+-        Tagged<Code> mark_flushed =
+-            heap_->isolate()->builtins()->code(Builtin::kMarkFlushed);
+         jdt.Sweep(heap_->js_dispatch_table_space(),
+                   heap_->isolate()->counters(), [&](JSDispatchEntry& entry) {
+                     Tagged<Code> code = entry.GetCode();
+@@ -3279,8 +3277,13 @@ void MarkCompactCollector::ClearNonLiveReferences() {
+                              code->kind() == CodeKind::MAGLEV ||
+                              code->kind() == CodeKind::TURBOFAN_JS ||
+                              code->is_interpreter_trampoline_builtin());
++                      // chitin: CompileLazy again, not MarkFlushed, which
++                      // resets the function's interrupt budget to an early
++                      // Maglev compile. Bots make their closures anew every
++                      // tick, so a full GC often finds none alive, and each one
++                      // had Maglev compile thousands of functions again.
+                       entry.SetCodeAndEntrypointPointer(
+-                          compile_lazy.ptr(), mark_flushed->instruction_start(),
++                          compile_lazy.ptr(), compile_lazy->instruction_start(),
+                           isolate);
+                     }
+                   });
 diff --git a/v8/src/maglev/maglev-graph-builder.cc b/v8/src/maglev/maglev-graph-builder.cc
 --- a/v8/src/maglev/maglev-graph-builder.cc
 +++ b/v8/src/maglev/maglev-graph-builder.cc
-@@ -79,10 +79,12 @@
- #include "src/objects/literal-objects-inl.h"
- #include "src/objects/name-inl.h"
+@@ -83,10 +83,12 @@
  #include "src/objects/object-list-macros.h"
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/ordered-hash-table.h"
 +#include "src/objects/property-cell-inl.h"
  #include "src/objects/property-cell.h"
  #include "src/objects/property-details.h"
@@ -72,37 +100,35 @@ diff --git a/v8/src/maglev/maglev-graph-builder.cc b/v8/src/maglev/maglev-graph-
  #include "src/objects/string.h"
  #include "src/objects/type-hints.h"
  #include "src/roots/roots.h"
-@@ -3347,12 +3349,25 @@ MaybeReduceResult MaglevGraphBuilder::TryBuildScriptContextStore(
-       global_access_feedback.script_context().scope_info(broker()));
+@@ -3221,9 +3223,23 @@ MaybeReduceResult MaglevGraphBuilder::TryBuildScriptContextStore(
+       scope_info);
  }
  
 +// chitin: Screeps replaces the global `Memory` every tick (vanilla redefines it
 +// as an accessor, players' memhack deletes and reassigns it), and replacing a
 +// global's cell deoptimizes all code compiled against it. Its accesses stay on
-+// the global IC, which follows the new cell without a deopt.
++// the generic IC, which follows the new cell without a deopt. That goes for
++// `Memory` and for `global.Memory`, which both come through here.
 +static bool IsChitinVolatileGlobal(compiler::PropertyCellRef cell,
 +                                   compiler::JSHeapBroker* broker) {
 +  Tagged<Name> name = cell.object()->name();
 +  return IsString(name) &&
-+         Cast<String>(name)->IsEqualTo(base::StaticCharVector("Memory"),
++         Cast<String>(name)->IsEqualTo(base::StaticOneByteVector("Memory"),
 +                                       broker->local_isolate_or_isolate());
 +}
 +
  MaybeReduceResult MaglevGraphBuilder::TryBuildPropertyCellStore(
-     const compiler::GlobalAccessFeedback& global_access_feedback) {
-   DCHECK(global_access_feedback.IsPropertyCell());
- 
-   compiler::PropertyCellRef property_cell =
-       global_access_feedback.property_cell();
+     compiler::PropertyCellRef property_cell,
+     base::FunctionRef<ReduceResult()> check_maps) {
 +  if (IsChitinVolatileGlobal(property_cell, broker())) return {};
    if (!property_cell.Cache(broker())) return {};
  
    compiler::ObjectRef property_cell_value = property_cell.value(broker());
-@@ -3443,6 +3458,7 @@ MaybeReduceResult MaglevGraphBuilder::TryBuildPropertyCellLoad(
- 
-   compiler::PropertyCellRef property_cell =
-       global_access_feedback.property_cell();
+@@ -3318,6 +3334,7 @@ MaybeReduceResult MaglevGraphBuilder::TryBuildPropertyCellLoad(
+   // TODO(leszeks): A bunch of this is copied from
+   // js-native-context-specialization.cc -- I wonder if we can unify it
+   // somehow.
 +  if (IsChitinVolatileGlobal(property_cell, broker())) return {};
    if (!property_cell.Cache(broker())) return {};
+   RETURN_IF_ABORT(check_maps());
  
-   compiler::ObjectRef property_cell_value = property_cell.value(broker());

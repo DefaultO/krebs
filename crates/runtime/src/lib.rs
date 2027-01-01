@@ -123,6 +123,9 @@ pub fn init_v8() {
         // waits for ~30 MB of old space and freed pages sit in a pool for 8 s, ~37 MB per VM between them. With
         // these a VM cycles 5-10 MB used, 14 MB committed, at the same speed; heap_size_limit is unchanged.
         v8::V8::set_flags_from_string("--memory-pool-timeout=0 --initial-old-space-size=4");
+        // V8 15.8 swaps a running loop from Maglev to TurboFan code in more cases than 15.2 did (default 3); 1 is what
+        // 15.2 did. On a world of 27 players the process takes 3 % less CPU with it (lower in 6 of 7 rounds).
+        v8::V8::set_flags_from_string("--osr-from-maglev=1");
         // Extra V8 flags for profiling, e.g. CHITIN_V8_FLAGS=--trace-gc.
         if let Ok(f) = std::env::var("CHITIN_V8_FLAGS") {
             v8::V8::set_flags_from_string(&f);

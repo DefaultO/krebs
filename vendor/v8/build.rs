@@ -127,6 +127,8 @@ fn main() {
   // because we store everything in a parent directory of OUT_DIR.
   let _lockfile = acquire_lock();
 
+  check_multi_cage_config();
+
   // Build from source
   if env_bool("V8_FROM_SOURCE") {
     if is_asan && env::var_os("OPT_LEVEL").unwrap_or_default() == "0" {
@@ -218,6 +220,10 @@ fn build_binding() {
     "-isystembuildtools/third_party/libc++".to_string(),
     "-isystemthird_party/libc++/src/include".to_string(),
     "-isystemthird_party/libc++abi/src/include".to_string(),
+    // libc++ now defines std::aligned_union with a recursive variadic union
+    // that bindgen can't lay out ("Not an item" panic). Nothing we bind uses
+    // it, so skip that header by defining its include guard.
+    "-D_LIBCPP___TYPE_TRAITS_ALIGNED_UNION_H".to_string(),
   ];
 
   let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
@@ -388,6 +394,7 @@ fn build_v8(is_asan: bool) {
   }
 
   download_rust_toolchain();
+  download_gcs_dep("third_party/llvm-libclang");
 
   // `#[cfg(...)]` attributes don't work as expected from build.rs -- they refer to the configuration
   // of the host system which the build.rs script will be running on. In short, `cfg!(target_<os/arch>)`
@@ -428,12 +435,20 @@ fn build_v8(is_asan: bool) {
 
       if env::var("CARGO_FEATURE_V8_ENABLE_POINTER_COMPRESSION").is_ok() {
         opts.push("v8_enable_pointer_compression=true");
-        // chitin: a cage per isolate (src/binding.cc), and a version of its own so that neither library takes the
-        // other's startup snapshots (StartupData::is_valid compares the version)
-        opts.push("v8_enable_pointer_compression_shared_cage=false");
-        opts.push("v8_embedder_string=\"-rusty-ptrcomp\"");
       } else {
         opts.push("v8_enable_pointer_compression=false");
+      }
+
+      if multi_cage_requested() {
+        // Give each isolate group its own pointer compression cage, which is
+        // what `v8::IsolateGroup::CanCreateNewGroups()` reports on. V8 turns
+        // `v8_enable_partition_alloc` and `v8_enable_external_code_space` off
+        // by themselves in this mode; both of their defaults are derived from
+        // the shared cage flag.
+        opts.push("v8_enable_pointer_compression_shared_cage=false");
+        // chitin: a version of its own, so that neither library takes the
+        // other's startup snapshots (StartupData::is_valid compares it)
+        opts.push("v8_embedder_string=\"-rusty-ptrcomp\"");
       }
 
       opts
@@ -512,6 +527,14 @@ fn build_v8(is_asan: bool) {
       maybe_install_sysroot("arm64");
       maybe_install_sysroot("amd64");
     }
+  }
+  // Without this, GN defaults target_cpu to host_cpu, which the Apple Silicon
+  // block above pins to "arm64". An x86_64 macOS build hosted on arm64 (as CI
+  // does, to stay on the free standard runner) would then silently produce an
+  // arm64 V8 for an x86_64 Rust target. On an x86_64 host this matches GN's
+  // own default and is a no-op.
+  if target_arch == "x86_64" {
+    gn_args.push(r#"target_cpu="x64""#.to_string());
   }
   if target_arch == "arm" {
     gn_args.push(r#"target_cpu="arm""#.to_string());
@@ -763,6 +786,19 @@ fn download_rust_toolchain() {
   );
 }
 
+/// Downloads a GCS dependency listed in V8's DEPS, such as the libclang
+/// Python bindings that V8's metagen step needs.
+fn download_gcs_dep(dir: &str) {
+  assert!(
+    Command::new(python())
+      .arg("./tools/rust_toolchain.py")
+      .arg(dir)
+      .status()
+      .unwrap()
+      .success()
+  );
+}
+
 fn prebuilt_profile() -> &'static str {
   let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
   // Use v8 in release mode unless $V8_FORCE_DEBUG=true
@@ -772,6 +808,39 @@ fn prebuilt_profile() -> &'static str {
   } else {
     "release"
   }
+}
+
+fn multi_cage_requested() -> bool {
+  env::var("CARGO_FEATURE_V8_ENABLE_MULTI_CAGE").is_ok()
+}
+
+/// The multi-cage configuration differs from the published `_ptrcomp` builds in
+/// ways that don't show up at link time: it swaps
+/// `V8_COMPRESS_POINTERS_IN_SHARED_CAGE` for
+/// `V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES` and turns off partition_alloc and
+/// the external code space. Nothing publishes a static library built that way,
+/// so without this check enabling the feature would quietly download the shared
+/// cage `_ptrcomp` library, link successfully, and leave
+/// `IsolateGroup::can_create_new_groups()` returning false at run time.
+fn check_multi_cage_config() {
+  if !multi_cage_requested() {
+    return;
+  }
+  assert!(
+    env::var("CARGO_FEATURE_V8_ENABLE_SANDBOX").is_err(),
+    "The 'v8_enable_multi_cage' and 'v8_enable_sandbox' features are mutually \
+     exclusive: V8's sandbox requires a shared pointer compression cage."
+  );
+  // A custom archive is the other supported way to consume an experimental
+  // configuration, so take the embedder's word for it if one is supplied.
+  assert!(
+    env_bool("V8_FROM_SOURCE") || env::var_os("RUSTY_V8_ARCHIVE").is_some(),
+    "The 'v8_enable_multi_cage' feature requires building V8 from source (set \
+     V8_FROM_SOURCE=1) or supplying a matching library via RUSTY_V8_ARCHIVE. \
+     No prebuilt libraries are published for this configuration, and the \
+     prebuilt '_ptrcomp' libraries use a shared cage, in which isolate groups \
+     cannot be created."
+  );
 }
 
 fn prebuilt_features_suffix() -> String {
@@ -2049,6 +2118,18 @@ fn ninja(gn_out_dir: &Path, maybe_env: Option<NinjaEnv>) -> Command {
   {
     cmd.arg("-j");
     cmd.arg(jobs);
+  }
+  // V8's metagen step runs `gn desc` itself and looks for gn only under
+  // buildtools/ or on PATH, so put the gn we use first on PATH.
+  if let Ok(gn) = env::var("GN")
+    && let Some(gn_dir) = Path::new(&gn).parent()
+    && !gn_dir.as_os_str().is_empty()
+  {
+    let mut paths = vec![gn_dir.to_path_buf()];
+    if let Some(path) = env::var_os("PATH") {
+      paths.extend(env::split_paths(&path));
+    }
+    cmd.env("PATH", env::join_paths(paths).unwrap());
   }
   if let Some(env) = maybe_env {
     for item in env {

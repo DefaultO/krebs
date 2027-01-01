@@ -1,0 +1,12 @@
+1 101 101 3000 {"value":3000,"writable":true,"enumerable":true,"configurable":true} 50 false creep creep "" "" true 473 true COLORS_ALL,INTERSHARD_RESOURCES,COMMODITIES
+2 101 101 3000 {"value":3000,"writable":true,"enumerable":true,"configurable":true} 50 false creep creep "" "" true 473 true INTERSHARD_RESOURCES,COMMODITIES,TOWER_HITS
+3 101 101 3000 {"value":3000,"writable":true,"enumerable":true,"configurable":true} 50 false creep creep "" "" true 473 true INTERSHARD_RESOURCES,COMMODITIES,TOWER_HITS
+4 101 101 3000 {"value":3000,"writable":true,"enumerable":true,"configurable":true} 50 false mine mine "" "" true 473 true INTERSHARD_RESOURCES,COMMODITIES,TOWER_HITS
+5 101 101 3000 {"value":3000,"writable":true,"enumerable":true,"configurable":true} 50 false mine mine 2 "" true 473 true INTERSHARD_RESOURCES,COMMODITIES,TOWER_HITS
+6 101 101 3000 {"value":3000,"writable":true,"enumerable":true,"configurable":true} 50 false mine mine 2 "" true 473 true INTERSHARD_RESOURCES,COMMODITIES,TOWER_HITS
+7 101 101 3000 {"value":3000,"writable":true,"enumerable":true,"configurable":true} 50 false mine mine 2 2 false 472 true INTERSHARD_RESOURCES,COMMODITIES,TOWER_HITS
+8 101 101 3000 {"value":3000,"writable":true,"enumerable":true,"configurable":true} 50 false mine mine 2 2 false 472 true INTERSHARD_RESOURCES,COMMODITIES,TOWER_HITS
+9 101 101 3000 {"value":3000,"writable":true,"enumerable":true,"configurable":true} 50 false mine mine 2 2 false 472 true INTERSHARD_RESOURCES,COMMODITIES,TOWER_HITS
+10 101 101 3000 {"value":3000,"writable":true,"enumerable":true,"configurable":true} 50 false mine mine 2 "" true 473 true COMMODITIES,TOWER_HITS,TERRAIN_MASK_WALL
+11 101 101 3000 {"value":3000,"writable":true,"enumerable":true,"configurable":true} 50 false mine mine 2 "" true 473 true COMMODITIES,TERRAIN_MASK_WALL,TOWER_HITS
+12 101 101 3000 {"value":3000,"writable":true,"enumerable":true,"configurable":true} 50 false mine mine 2 "" true 473 true COMMODITIES,TERRAIN_MASK_WALL,TOWER_HITS

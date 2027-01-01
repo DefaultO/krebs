@@ -156,6 +156,8 @@ static ALLOCATOR: v8::RustAllocatorVtable<VmFlags> = v8::RustAllocatorVtable {
     allocate_uninitialized: ab_allocate_uninitialized,
     free: ab_free,
     drop: ab_drop,
+    // V8's own maximum: the limit that counts is the bot's, and it can move with the heap's.
+    max_allocation_size: None,
 };
 
 /// A player isolate's array buffer allocator (ivm `LimitedAllocator`), counting into `flags`.

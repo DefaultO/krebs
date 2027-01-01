@@ -197,7 +197,7 @@ is there. `tools/v8-env.sh` says which, and pins the sha256 of the plain prebuil
 
 ```
 cargo test
-set RUSTY_V8_ARCHIVE=https://github.com/DefaultO/krebs/releases/download/v8-152.2.0-fast-2/rusty_v8.lib.gz
+set RUSTY_V8_ARCHIVE=https://github.com/DefaultO/krebs/releases/download/v8-158.1.0-fast/rusty_v8.lib.gz
 cargo test --workspace --release --features runtime/ptrcomp -j 4 --no-fail-fast
 ```
 

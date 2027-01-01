@@ -319,3 +319,25 @@ const PROTO_SETTER_IN_LOOP: [&str; 6] = ["2 3000", "0 0 false", "3 3000", "4 300
 const PROXY_REPLACED: [&str; 5] = ["1 1 1", "2 2 1", "3 3 1", "4 4 1", "5 5 1"];
 const PROTO_SETTER_IN_SETUP: [&str; 9] = ["1 undefined 1", "2 0 1", "3 7 1", "4 0 1", "5 7 1", "6 0 1", "7 7 1", "8 0 1", "9 7 1"];
 const PROTO_GETTERS_IN_SETUP: [&str; 9] = ["1 undefined undefined", "2 1 2", "3 1 2", "4 1 2", "5 1 2", "6 1 2", "7 1 2", "8 1 2", "9 1 2"];
+
+/// The game constants are written with plain assignments once no module has run since a look at their names (game.js
+/// makeCopyConstants). The expected lines are what the engine printed when it wrote each through the global object.
+#[test]
+fn the_constants_come_back_every_tick_whatever_a_bot_did_to_them() {
+    let lines = probes_both("constants", include_str!("fixtures/setup/constants.js"), 12);
+    assert_eq!(lines, include_str!("fixtures/setup/constants.txt").lines().collect::<Vec<_>>());
+}
+
+/// The same for a bot whose own top-level names hide some of them: its variables keep their values.
+#[test]
+fn a_name_of_the_bots_own_that_hides_a_constant_is_left_alone() {
+    let dir = Dir::new("constants-hidden");
+    let bot = dir.0.join("bot");
+    std::fs::create_dir_all(&bot).unwrap();
+    std::fs::write(bot.join("main.js"), include_str!("fixtures/setup/constants_hidden.js")).unwrap();
+    std::fs::write(bot.join("late.js"), include_str!("fixtures/setup/constants_hidden_late.js")).unwrap();
+    for on in [false, true] {
+        let lines = bench(&dir.0, on, 12, &["--bots", "1", "--world", "2x2", "--bot", bot.to_str().unwrap()]);
+        assert_eq!(lines, include_str!("fixtures/setup/constants_hidden.txt").lines().collect::<Vec<_>>());
+    }
+}
