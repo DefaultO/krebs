@@ -739,10 +739,10 @@ fn thousand_isolates() {
     let per_vm_mb = (private_bytes() - mem0) as f64 / n as f64 / 1048576.0;
     let heap_mb = (rt.stats().heap_used_mb - heap0) / n as f64;
     eprintln!("{n} isolates (created + one tick) in {elapsed:?} on {threads} threads; {per_vm_mb:.2} MB committed and {heap_mb:.2} MB used heap per VM");
-    // On a machine that shares its cores the time says more about the neighbours than about Krebs: a busy Linux machine
-    // took 10.7 s, and a build machine has two or three cores for it. Such a machine gets a bound that a VM ten times as
-    // slow still fails. The memory bound is the same everywhere.
-    let limit = if shared_machine() { 60.0 } else { 5.0 };
+    // On a machine that shares its cores the time says more about the machine than about Krebs: a busy Linux machine took
+    // 10.7 s, and GitHub's Intel Mac takes 60 to 69 s on many runs. Such a machine gets a bound that the slowest of them
+    // keeps, and that VMs three times as slow still fail there. The memory bound is the same everywhere.
+    let limit = if shared_machine() { 180.0 } else { 5.0 };
     assert!(elapsed.as_secs_f64() < limit, "{elapsed:?}, the limit is {limit} s");
     // V8 15.8 takes 5.05 MB for a VM where 15.2 took 4.97 (the opt-in build, same test, same machine).
     assert!(per_vm_mb <= 5.2, "{per_vm_mb} MB per VM");

@@ -77,8 +77,9 @@ and changed only through an interface PR (§14.1). Hardware: target 16C/32T, 64 
 | persist | 1 | checkpoints, account journal |
 | history writer | 0/1 | room-history mod only |
 
-`main` sets `TZ=UTC`, calls `runtime::init_v8()`, and only then builds the pool and every other thread (PKU note in
-`locker.rs`). The tick thread is the thread that initialized V8.
+`main` sets `TZ=UTC`, calls `runtime::init_v8()`, and only then builds the pool and every other thread: with V8's memory
+protection keys (Linux x64) an older thread may crash in a VM. `init_v8` on any other thread, which is how tests call it,
+turns the keys off. The tick thread is the thread that initialized V8.
 
 Measured, not levers (M1 bots, 8 runner threads, 8-core/16-thread desktop): 2 platform workers ≈ 4, 8 is ~10% slower,
 `--single-threaded-gc` ~10% slower. Pinning runner loops to their own physical cores (affinity mask or ideal processor)

@@ -116,6 +116,15 @@ jobs:
               fi
           done
 
+      # On x64 Linux V8 uses memory protection keys where the processor has them. Only some of GitHub's machines do, and a
+      # fault in how V8 is started shows on those alone, so the run says which kind it got.
+      - name: Say whether the processor has memory protection keys
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: |
+          has=no
+          if grep -qw ospke /proc/cpuinfo; then has=yes; fi
+          echo "::notice title=Memory protection keys::$has, $(sed -n '/^model name/{s/.*: //p;q;}' /proc/cpuinfo)"
+
       # --release because debug V8 tests crash in Isolate::new, and no runtime/ptrcomp because the prebuilt has no
       # pointer compression (README.md, Tests). KREBS_TEST_SHARED_MACHINE loosens the two time bounds that only a machine
       # with its cores to itself keeps.
@@ -127,7 +136,7 @@ jobs:
           cargo test --workspace --release -j 4 --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/tests.log"
 
       # GitHub shows a job's log only to people who are signed in, and its errors to everyone. So the tests that failed
-      # and what they said are made one.
+      # and what they said are made one, with the signal of a test program that crashed.
       - name: Say which tests failed
         if: failure()
         run: |
@@ -137,6 +146,6 @@ jobs:
               / panicked at / { more = 4 }
               more > 0 && (/^note: / || /^$/) { more = 0 }
               more > 0 { print; more--; next }
-              /^test .* FAILED$/ || /^ +`-p / { print }
+              /^test .* FAILED$/ || /^ +`-p / || /process didn.t exit successfully.*signal/ { print }
           ' "$log" | cut -c1-300 | head -n 60 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
           [ -z "$said" ] || echo "::error title=Tests that failed::$said"

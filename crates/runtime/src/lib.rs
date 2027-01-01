@@ -114,7 +114,8 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 
 /// First call in main, before any other thread exists: TZ=UTC, V8 flags, platform(4), V8::initialize.
-/// Later calls do nothing (tests share one process).
+/// Later calls do nothing (tests share one process). Called on a thread other than main, as tests do, it leaves out V8's
+/// memory protection keys.
 pub fn init_v8() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -126,6 +127,13 @@ pub fn init_v8() {
         // V8 15.8 swaps a running loop from Maglev to TurboFan code in more cases than 15.2 did (default 3); 1 is what
         // 15.2 did. On a world of 27 players the process takes 3 % less CPU with it (lower in 6 of 7 rounds).
         v8::V8::set_flags_from_string("--osr-from-maglev=1");
+        // On Linux x64 V8 guards its table of functions with a memory protection key, where the processor has them. A
+        // thread from before the key may not read the table, and dies with SIGSEGV when it enters a VM that another
+        // thread made. The server's main thread comes before all others, so the server keeps the guard. The test harness
+        // has threads already when the first test gets here.
+        if std::thread::current().name() != Some("main") {
+            v8::V8::set_flags_from_string("--no-memory-protection-keys");
+        }
         // Extra V8 flags for profiling, e.g. CHITIN_V8_FLAGS=--trace-gc.
         if let Ok(f) = std::env::var("CHITIN_V8_FLAGS") {
             v8::V8::set_flags_from_string(&f);
