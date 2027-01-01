@@ -43,6 +43,30 @@ fn bench(dir: &Path, on: bool, ticks: u32, world: &[&str]) -> Vec<String> {
     text.lines().filter_map(|l| l.split_once("] probe ").map(|(_, rest)| rest.to_string())).collect()
 }
 
+#[test]
+fn bench_console_prints_visible_command_results_once() {
+    let db = r#"{"collections":[
+        {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":1000}}]},
+        {"name":"rooms","data":[{"_id":"W1N1","status":"normal"}]},
+        {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+        {"name":"rooms.objects","data":[
+            {"_id":"c1","room":"W1N1","type":"controller","x":20,"y":20,"user":"u1","level":1,"downgradeTime":20000}]},
+        {"name":"users","data":[{"_id":"u1","username":"Alice","active":1,"cpu":100,"cpuAvailable":10000}]},
+        {"name":"users.code","data":[{"user":"u1","branch":"live","activeWorld":true,"modules":{
+            "main":"module.exports.loop=()=>{console.log('probe loop', Game.time, Memory.note); Memory.note='loop';}"}}]},
+        {"name":"users.console","adaptiveBinaryIndices":true,"binaryIndices":{"user":{"name":"user","dirty":false,"values":[2,1,0]}},"data":[
+            {"_id":"old","user":"u1","expression":"console.log('probe logged'); 'probe old '+Memory.note"},
+            {"_id":"edit","user":"u1","hidden":true,"expression":"Memory.note='hidden'; 'probe hidden'"},
+            {"_id":"new","user":"u1","expression":"'probe new '+Memory.note"}]}
+    ]}"#;
+    for on in [false, true] {
+        let dir = Dir::new(&format!("console-results-{on}"));
+        std::fs::write(dir.0.join("db.json"), db.replace("PLAIN", &"0".repeat(2500))).unwrap();
+        let lines = bench(&dir.0, on, 2, &["--load", "."]);
+        assert_eq!(lines, ["loop 1000 undefined", "logged", "new loop", "old hidden", "loop 1001 hidden"]);
+    }
+}
+
 /// `bench` over `ticks` ticks of one bot on a small generated world.
 fn probes(name: &str, bot: &str, ticks: u32, on: bool) -> Vec<String> {
     let dir = Dir::new(&format!("{name}-{on}"));
