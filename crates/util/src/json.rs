@@ -10,6 +10,7 @@
 //! Known difference: Rust strings cannot hold lone surrogates, so a `\uD800`
 //! escape without its pair parses to U+FFFD.
 
+use crate::jsstr::JsStr;
 use crate::num;
 use std::fmt;
 
@@ -44,19 +45,43 @@ impl std::error::Error for ParseError {}
 
 impl Json {
     pub fn parse(text: &str) -> Result<Json, ParseError> {
-        let mut p = Parser { s: text, b: text.as_bytes(), pos: 0, depth: 0, items: Vec::new(), members: Vec::new(), check_only: false };
-        let v = p.value()?;
-        p.skip_ws();
-        if p.pos != p.b.len() {
-            return Err(p.err("unexpected data after JSON value"));
-        }
-        Ok(v)
+        let mut parser = Parser::new(text, false);
+        let value = parser.value()?;
+        parser.finish()?;
+        Ok(value)
+    }
+
+    /// Parse as usual and preserve UTF-16 if the last occurrence of the selected root field is a string
+    pub fn parse_with_js_string(text: &str, field: &str) -> Result<(Json, Option<JsStr>), ParseError> {
+        let mut parser = Parser::new(text, false);
+        parser.skip_ws();
+        let mut exact = None;
+        let json = if parser.peek() == Some(b'{') {
+            parser.object(|p, key| {
+                if key != field {
+                    return p.value();
+                }
+                // A later non-string member also replaces an earlier string
+                exact = None;
+                p.skip_ws();
+                if p.peek() != Some(b'"') {
+                    return p.value();
+                }
+                let (value, units) = p.js_string()?;
+                exact = Some(units);
+                Ok(Json::Str(value))
+            })?
+        } else {
+            parser.value()?
+        };
+        parser.finish()?;
+        Ok((json, exact))
     }
 
     /// Whether `Json::parse(text)` would give an object or an array. It builds nothing, so checking a large body costs
     /// next to no memory, and what handles the body parses it once.
     pub fn is_container(text: &str) -> bool {
-        let mut p = Parser { s: text, b: text.as_bytes(), pos: 0, depth: 0, items: Vec::new(), members: Vec::new(), check_only: true };
+        let mut p = Parser::new(text, true);
         p.skip_ws();
         if !matches!(p.peek(), Some(b'{' | b'[')) || p.value().is_err() {
             return false;
@@ -163,7 +188,19 @@ struct Parser<'a> {
     check_only: bool,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    fn new(text: &'a str, check_only: bool) -> Self {
+        Self { s: text, b: text.as_bytes(), pos: 0, depth: 0, items: Vec::new(), members: Vec::new(), check_only }
+    }
+
+    fn finish(&mut self) -> Result<(), ParseError> {
+        self.skip_ws();
+        if self.pos != self.b.len() {
+            return Err(self.err("unexpected data after JSON value"));
+        }
+        Ok(())
+    }
+
     fn err(&self, message: &'static str) -> ParseError {
         ParseError { offset: self.pos, message }
     }
@@ -181,9 +218,9 @@ impl Parser<'_> {
     fn value(&mut self) -> Result<Json, ParseError> {
         self.skip_ws();
         match self.peek() {
-            Some(b'{') => self.object(),
+            Some(b'{') => self.object(|p, _| p.value()),
             Some(b'[') => self.array(),
-            Some(b'"') => Ok(Json::Str(self.string()?)),
+            Some(b'"') => Ok(Json::Str(self.string(|_, _| {})?)),
             Some(b't') => self.literal("true", Json::Bool(true)),
             Some(b'f') => self.literal("false", Json::Bool(false)),
             Some(b'n') => self.literal("null", Json::Null),
@@ -238,7 +275,7 @@ impl Parser<'_> {
         Ok(Json::Arr(self.items.drain(base..).collect()))
     }
 
-    fn object(&mut self) -> Result<Json, ParseError> {
+    fn object(&mut self, mut member: impl FnMut(&mut Self, &str) -> Result<Json, ParseError>) -> Result<Json, ParseError> {
         self.enter()?;
         let base = self.members.len();
         self.skip_ws();
@@ -250,13 +287,13 @@ impl Parser<'_> {
                 if self.peek() != Some(b'"') {
                     return Err(self.err("expected string key"));
                 }
-                let key = self.string()?;
+                let key = self.string(|_, _| {})?;
                 self.skip_ws();
                 if self.peek() != Some(b':') {
                     return Err(self.err("expected ':'"));
                 }
                 self.pos += 1;
-                let v = self.value()?;
+                let v = member(self, &key)?;
                 if !self.check_only {
                     self.members.push((key, v));
                 }
@@ -330,8 +367,26 @@ impl Parser<'_> {
         Ok(())
     }
 
+    fn js_string(&mut self) -> Result<(String, JsStr), ParseError> {
+        // Only the decoder can distinguish a lone surrogate from a literal replacement character
+        let mut units = Vec::new();
+        let mut start = 0;
+        let value = self.string(|prefix, unit| {
+            units.extend(prefix[start..].encode_utf16());
+            units.push(unit);
+            start = prefix.len() + char::REPLACEMENT_CHARACTER.len_utf8();
+        })?;
+        let units = if units.is_empty() {
+            JsStr::from_str(&value)
+        } else {
+            units.extend(value[start..].encode_utf16());
+            JsStr::Utf16(units.into())
+        };
+        Ok((value, units))
+    }
+
     /// Parses a string literal starting at the opening quote.
-    fn string(&mut self) -> Result<String, ParseError> {
+    fn string(&mut self, mut lone: impl FnMut(&str, u16)) -> Result<String, ParseError> {
         self.pos += 1;
         let start = self.pos;
         // Fast path: no escapes. Stopping only at ASCII bytes keeps slices on
@@ -394,7 +449,10 @@ impl Parser<'_> {
                     } else {
                         char::from_u32(hi)
                     };
-                    out.push(c.unwrap_or('\u{fffd}')); // lone surrogate
+                    if c.is_none() {
+                        lone(&out, hi as u16);
+                    }
+                    out.push(c.unwrap_or(char::REPLACEMENT_CHARACTER));
                     continue;
                 }
                 _ => return Err(self.err("invalid escape")),
@@ -640,8 +698,35 @@ mod tests {
             let v = Json::parse(&text).unwrap();
             assert_eq!(v.stringify(), text);
             drop(v); // dropping recurses as well
+            let object = r#"{"data":"#.repeat(MAX_DEPTH) + r#""\ud800""# + &"}".repeat(MAX_DEPTH);
+            let (value, exact) = Json::parse_with_js_string(&object, "data").unwrap();
+            assert!(value.as_object().is_some() && exact.is_none());
         };
         std::thread::Builder::new().stack_size(1 << 20).spawn(run).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn exact_root_member_keeps_json_semantics() {
+        for text in [
+            r#"{"data":"\ud800","data":null}"#,
+            r#"{"data":"\ud800","\u0064ata":"\uFFFD"}"#,
+            r#"{"data":"\\ud800","other":{"data":"\ud800"}}"#,
+            r#"{"data":"\ud800", "data":{"data":"\ud801"}}"#,
+            r#"[{"data":"\ud800"}]"#,
+            r#"{"data":"\ud800","data":""}"#,
+            r#"{"other":"\ud800"}"#,
+        ] {
+            let (doc, exact) = Json::parse_with_js_string(text, "data").unwrap();
+            assert_eq!(doc, Json::parse(text).unwrap());
+            assert_eq!(exact, doc.get("data").and_then(Json::as_str).map(JsStr::from_str));
+        }
+        let text = r#"{"data":"\ud800\ud800\udc00\udc00\uFFFD"}"#;
+        let (doc, exact) = Json::parse_with_js_string(text, "data").unwrap();
+        assert_eq!(doc, Json::parse(text).unwrap());
+        assert_eq!(exact, Some(JsStr::Utf16([0xd800, 0xd800, 0xdc00, 0xdc00, 0xfffd].into())));
+        for text in [r#"{"data":"\ud800\ux000"}"#, r#"{"data":"\ud800"}1"#] {
+            assert_eq!(Json::parse_with_js_string(text, "data").unwrap_err(), Json::parse(text).unwrap_err());
+        }
     }
 
     #[test]

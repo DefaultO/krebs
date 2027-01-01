@@ -818,20 +818,19 @@ pub fn memory_segment_get(req: &Request, ctx: &ApiCtx) -> Response {
 /// POST /api/user/memory-segment
 pub fn memory_segment_post(req: &Request, ctx: &ApiCtx) -> Response {
     let u = auth!(ctx);
-    let b = req.body();
+    let (b, exact) = req.body_with_js_string("data");
     let Some(id) = segment_id(b.get("segment")) else { return Response::error("invalid segment ID") };
-    let data = to_string(b.get("data"));
-    if data.encode_utf16().count() > 100 * 1024 {
+    let data = exact.or_else(|| b.get("data").map(|v| util::jsstr::JsStr::from_str(&to_string(Some(v)))));
+    if data.as_ref().is_some_and(|s| s.utf16_len() > 100 * 1024) {
         return Response::error("length limit exceeded");
     }
     // `hset(key, id, undefined)` stores undefined: every reader then sees no segment
-    let data = b.get("data").is_some().then_some(data);
     reply(
         write(ctx, move |w| {
             edit_user(w, u, |st| {
                 let mut m = (*st.segments).clone();
-                match &data {
-                    Some(d) => m.insert(id, util::jsstr::JsStr::from_str(d)),
+                match data {
+                    Some(d) => m.insert(id, d),
                     None => m.remove(&id),
                 };
                 st.segments = Arc::new(m);
@@ -1386,5 +1385,22 @@ mod tests {
         assert_eq!(fake::run(memory_segment_get, &ctx, "GET", "/x?segment=7", "").1.stringify(), r#"{"ok":1,"data":"hello"}"#);
         assert_eq!(fake::run(memory_segment_get, &ctx, "GET", "/x?segment=8", "").1.stringify(), r#"{"ok":1}"#);
         assert_eq!(err(&fake::run(memory_segment_get, &ctx, "GET", "/x?segment=x", "").1), Some("invalid segment ID"));
+    }
+
+    #[test]
+    fn segment_post_preserves_unpaired_utf16_units() {
+        use util::jsstr::JsStr;
+        let (ctx, h) = fake::ctx(Some(fake::ALICE));
+        let send = |body: &str| fake::run(memory_segment_post, &ctx, "POST", "/x", body).1;
+        let body = r#"{"segment":7,"data":"\uD802","\u0064ata":"\ud800\"\n\\\uDC00\ufffd\\ud800\ud800\udc00","nested":{"data":"\ud803"}}"#;
+        assert_eq!(send(body).stringify(), r#"{"ok":1}"#);
+        let limit = "a".repeat(100 * 1024 - 1);
+        assert_eq!(send(&format!(r#"{{"segment":8,"data":"{limit}\udfff"}}"#)).stringify(), r#"{"ok":1}"#);
+        assert_eq!(err(&send(&format!(r#"{{"segment":8,"data":"{limit}\ud800\udc00"}}"#))), Some("length limit exceeded"));
+        drop(ctx);
+        let world = h.join().unwrap();
+        let segments = &world.users[fake::ALICE as usize].segments;
+        assert_eq!(segments[&7], JsStr::Utf16([0xd800, 34, 10, 92, 0xdc00, 0xfffd, 92, 117, 100, 56, 48, 48, 0xd800, 0xdc00].into()));
+        assert!(matches!(&segments[&8], JsStr::Utf16(u) if u.len() == 100 * 1024 && u.last() == Some(&0xdfff)));
     }
 }

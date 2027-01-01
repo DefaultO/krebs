@@ -81,6 +81,14 @@ impl Request {
         Json::Obj(vec![])
     }
 
+    pub(crate) fn body_with_js_string(&self, field: &str) -> (Json, Option<util::jsstr::JsStr>) {
+        if !self.is_json() {
+            return (self.body(), None);
+        }
+        std::str::from_utf8(&self.body).ok().and_then(|s| Json::parse_with_js_string(s, field).ok())
+            .unwrap_or((Json::Obj(vec![]), None))
+    }
+
     /// body-parser's 400 for a JSON body that does not parse (strict mode: only objects and arrays). It builds nothing,
     /// so a handler's own parse, or none for one that reads the bytes, is the only one a large body costs.
     pub(crate) fn body_error(&self) -> Option<Response> {
