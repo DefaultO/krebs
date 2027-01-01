@@ -361,8 +361,7 @@ fn import(cfg: &Config, file: &str, force: bool) {
     if engine::persist::exists(&cfg.data) && !force {
         fail(&format!("{} holds a world (use --force to replace it)", cfg.data.display()));
     }
-    // a legacy checkpoint would be migrated over the import at the next start
-    let _ = std::fs::remove_file(engine::persist::legacy_path(&cfg.data));
+    // Keep db.json even when it is the input. persist::load prefers the new world.bin
     let text = std::fs::read_to_string(file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
     let (w, report) = engine::loki::import(&text, &import_opts(cfg, &Json::Obj(Vec::new()))).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
     report_import(&report);
