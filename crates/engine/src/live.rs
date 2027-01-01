@@ -1228,7 +1228,7 @@ impl RoomObjects {
     }
 
     /// Slots in key order: array-index keys ascending, then the rest in insertion order.
-    fn order(&self) -> impl Iterator<Item = (usize, &Arc<str>, &O)> {
+    pub(crate) fn order(&self) -> impl Iterator<Item = (usize, &Arc<str>, &O)> {
         let at = |s: usize| {
             let (k, o) = &self.slots[s];
             o.as_ref().map(|o| (s, k, o))
