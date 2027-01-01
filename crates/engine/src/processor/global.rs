@@ -364,7 +364,9 @@ pub(crate) fn apply(w: &mut World, ops: Ops) {
         };
         let resources = PlainStore::apply(w, &m.resources, ops.users_resources);
         let stats = PlainStore::apply(w, &m.stats, ops.market_stats);
-        w.market = Arc::new(MarketState::new(orders, stats, transactions, money, resources));
+        let mut market = MarketState::new(orders, stats, transactions, money, resources);
+        market.reuse_transactions(&m);
+        w.market = Arc::new(market);
     }
 
     if !ops.users_power_creeps.is_empty() {
