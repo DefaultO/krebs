@@ -75,15 +75,7 @@ fn movers(w: &World) -> Vec<O> {
         .filter(|d| matches!(d.kind(), "creep" | "powerCreep") && !matches!(d.obj.get(atom!("interRoom")), None | Some(Val::Null)))
         .collect();
     docs.sort_by_key(|d| d.seq);
-    docs.into_iter().map(|d| graph(&d.obj)).collect()
-}
-
-/// A stored doc as a fresh live object (a DB read).
-pub(crate) fn graph(o: &Obj) -> O {
-    match live::from_val(&Val::Obj(o.clone())) {
-        V::Obj(o) => o,
-        _ => unreachable!(),
-    }
+    docs.into_iter().map(live::from_doc).collect()
 }
 
 /// `accessibleRooms[name]`: the room whose `_id` is exactly `name`, status normal and open at `now`.
@@ -154,9 +146,9 @@ impl<'w> Scope<'w> {
         let user_power_creeps: Vec<O> = {
             let mut pcs: Vec<&DocRef> = w.users.iter().flat_map(|u| u.power_creeps.iter()).collect();
             pcs.sort_by_key(|d| d.seq);
-            pcs.into_iter().map(|d| graph(&d.obj)).collect()
+            pcs.into_iter().map(live::from_doc).collect()
         };
-        let orders: Vec<O> = w.market.orders.iter().map(|d| graph(&d.obj)).collect();
+        let orders: Vec<O> = w.market.orders.iter().map(live::from_doc).collect();
 
         // db.users.find({_id: {$in: _.map(_.flatten([orders, userPowerCreeps, userIntents]), 'user')}}), plus F rows
         let mut wanted: BTreeSet<UserIdx> = BTreeSet::new();
@@ -182,7 +174,7 @@ impl<'w> Scope<'w> {
                 }
             }
         }
-        let users_by_id = wanted.into_iter().map(|u| (Arc::from(w.users[u as usize].id.as_str()), graph(&w.users[u as usize].doc))).collect();
+        let users_by_id = wanted.into_iter().map(|u| (Arc::from(w.users[u as usize].id.as_str()), live::from_shared(&w.users[u as usize].doc))).collect();
 
         Scope {
             w,
@@ -229,7 +221,7 @@ impl<'w> Scope<'w> {
 
     /// The roomObjects graph object for a doc (one object per doc for the whole stage).
     fn room_object(&mut self, d: &DocRef) -> O {
-        self.room_objects.entry(d.seq).or_insert_with(|| graph(&d.obj)).clone()
+        self.room_objects.entry(d.seq).or_insert_with(|| live::from_doc(d)).clone()
     }
 
     /// `terminalsByRoom[room]` (`_.indexBy(terminals, 'room')`: the last terminal of the room).
@@ -303,7 +295,7 @@ fn intent_docs(w: &World, ctx: &GlobalCtx) -> Vec<O> {
         .map(|d| {
             let o = O::new();
             o.set(atom!("user"), V::str(w.users[d.user as usize].id.as_str()));
-            o.set(atom!("intents"), live::from_val(&Val::Obj(d.intents.clone())));
+            o.set(atom!("intents"), V::Obj(live::from_obj(&d.intents)));
             o
         })
         .collect()
