@@ -91,6 +91,9 @@ fn new_world(cfg: &Config, force: bool) {
     if path.exists() && !force {
         fail(&format!("{} exists (use --force to replace it)", path.display()));
     }
+    if !force && engine::persist::exists(&cfg.data) {
+        fail(&format!("{} holds a world (use --force to replace it)", cfg.data.display()));
+    }
     let (sx, sy) = cfg.world.sectors;
     let spec = new_spec(cfg);
     let pool = util::pool::Pool::new(logical_cores());
