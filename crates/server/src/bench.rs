@@ -290,9 +290,7 @@ fn load_state(cfg: &Config, spec: &Json, dir: &str) -> World {
     let fail = |e: &dyn std::fmt::Display| -> ! { crate::fail(&format!("{}: {e}", engine::persist::path(dir).display())) };
     let (mut w, report) = engine::persist::load(dir, &crate::import_opts(cfg, spec)).unwrap_or_else(|| fail(&"no world")).unwrap_or_else(|e| fail(&e));
     crate::report_import(&report);
-    let mut compat = cfg.compat.clone();
-    compat.profile = w.compat.profile;
-    w.compat = Arc::new(compat);
+    crate::apply_config(&mut w, cfg);
     w
 }
 
@@ -633,6 +631,26 @@ pub fn run(cfg: Config, args: &Args) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn loaded_bench_uses_engine_settings_and_keeps_the_saved_profile() {
+        use super::{Args, Config, Json};
+
+        let dir = std::env::temp_dir().join(format!("krebs-bench-config-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("krebs.json");
+        std::fs::write(&file, r#"{"engine":{"cpuMaxPerTick":123,"cpuBucketSize":456,"disabledCronjobs":["genStrongholds"]}}"#).unwrap();
+        let cfg = Config::load(&Args::parse(&["bench".into(), "--config".into(), file.to_str().unwrap().into()])).unwrap();
+        let spec = Json::parse(r#"{"profile":"mmo"}"#).unwrap();
+        let (w, _) = engine::loki::import(r#"{"collections":[]}"#, &crate::import_opts(&cfg, &spec)).unwrap();
+        engine::persist::save(&dir, &w.view(), w.compat.profile).unwrap();
+
+        let loaded = super::load_state(&cfg, &crate::new_spec(&cfg), dir.to_str().unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(loaded.compat.profile, engine::policy::Profile::Mmo);
+        assert_eq!((loaded.config.cpu_max_per_tick, loaded.config.cpu_bucket_size), (123, 456));
+        assert_eq!(loaded.config.disabled_cronjobs, ["genStrongholds"]);
+    }
+
     #[test]
     fn base64() {
         let back = |s: &str| engine::runner::data::buffer_from_base64(&super::base64(s.as_bytes()));
