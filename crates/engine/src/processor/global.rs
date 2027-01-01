@@ -29,6 +29,13 @@ pub struct GlobalCtx<'h> {
 
 /// P5 (§5.6): inter-room moves → power → market → bulk writers → clear users.intents → hooks.global_stage.
 pub fn run(w: &mut World, ctx: &GlobalCtx) {
+    run_with_terminal_connection(w, ctx, &|_, _| true);
+}
+
+/// Run the same global stage with engine 4.4's terminal network check.
+/// Supply a predicate over the grid from before room processing. It receives the source and destination
+/// rooms for both sends and market deals. Direct intershard deals bypass it
+pub fn run_with_terminal_connection(w: &mut World, ctx: &GlobalCtx, terminal_connection: &dyn Fn(&str, &str) -> bool) {
     let mut bulk_objects = Bulk::new();
 
     // creeps (global.js:33-43), in collection order of the getInterRoom query
@@ -51,7 +58,7 @@ pub fn run(w: &mut World, ctx: &GlobalCtx) {
     }
 
     let ops = {
-        let mut s = Scope::new(w, ctx, bulk_objects);
+        let mut s = Scope::new(w, ctx, bulk_objects, terminal_connection);
         power::run(&mut s);
         market::run(&mut s);
         s.into_ops()
@@ -104,6 +111,7 @@ pub(crate) struct Scope<'w> {
     /// `Date.now()` / `new Date()` = vclock(T) (CLOCK-POLICY).
     pub now: f64,
     pub world_size: f64,
+    pub terminal_connection: &'w dyn Fn(&str, &str) -> bool,
     /// `shardName: ''` (getInterRoom).
     pub shard_name: &'static str,
     pub users_by_id: HashMap<Arc<str>, O>,
@@ -149,7 +157,7 @@ pub(crate) struct Ops {
 }
 
 impl<'w> Scope<'w> {
-    fn new(w: &'w World, ctx: &GlobalCtx, bulk_objects: Bulk) -> Scope<'w> {
+    fn new(w: &'w World, ctx: &GlobalCtx, bulk_objects: Bulk, terminal_connection: &'w dyn Fn(&str, &str) -> bool) -> Scope<'w> {
         let user_intents = intent_docs(w, ctx);
         let user_power_creeps: Vec<O> = {
             let mut pcs: Vec<&DocRef> = w.users.iter().flat_map(|u| u.power_creeps.iter()).collect();
@@ -189,6 +197,7 @@ impl<'w> Scope<'w> {
             game_time: ctx.time as f64,
             now: ctx.vnow as f64,
             world_size: w.meta.world_size as f64,
+            terminal_connection,
             shard_name: "",
             users_by_id,
             user_intents,
