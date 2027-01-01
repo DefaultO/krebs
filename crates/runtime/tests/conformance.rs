@@ -159,16 +159,14 @@ fn rt() -> &'static Runtime {
     RT.get_or_init(|| new_runtime(config(256, 5000, Meter::Thread)))
 }
 
-/// Held by the deadline-accuracy case and the 1000-isolate stress case: next to the harness's own test
-/// threads the stress pool oversubscribes the CPUs, and a descheduled watchdog then overshoots by
-/// several ms (the gate is about the watchdog, not about an oversubscribed machine).
+/// Keep the two deadline measurements apart from the 1000-isolate stress pool, which can starve the watchdog
 fn exclusive() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Whether KREBS_TEST_SHARED_MACHINE is set, which says this machine shares its cores with other work, as a build
-/// machine in the cloud does. The same two cases then get looser time bounds, as no lock keeps the neighbours away.
+/// machine in the cloud does. Only the thread CPU deadline and isolate stress tests relax their time bounds.
 /// Unset, which is a developer's PC, the bounds are the gates as written.
 fn shared_machine() -> bool {
     std::env::var_os("KREBS_TEST_SHARED_MACHINE").is_some_and(|v| !v.is_empty())
@@ -600,6 +598,7 @@ fn segment_validation_and_large_memory() {
 
 #[test]
 fn wall_meter_deadlines() {
+    let _exclusive = exclusive();
     let rt = new_runtime(config(256, 5000, Meter::Wall));
     let run = Run::new(21, "module.exports.loop = function () { Memory.a = 1; while (true) {} };");
     let out = run.on(&rt);
@@ -723,20 +722,22 @@ fn thousand_isolates() {
     // The runner default (D3): physical cores. Saturating every logical CPU also starves the watchdog
     // the deadline tests running alongside depend on.
     let threads = util::sys::physical_cores();
-    let pool = util::pool::Pool::new(threads);
+    // Initialize V8 before creating the workers that enter it, including when this test runs alone
     let rt = new_runtime(config(256, 5000, Meter::Thread));
+    let pool = util::pool::Pool::new(threads);
     let run = |user: usize| Run::new(1000 + user as UserIdx, "module.exports.loop = function () {};");
     // The process's own start: the first VMs cost about 33 MB more than the rest, for V8 and the threads. Counted here it
     // adds 0.03 MB to every VM, which took a build at 4.97 MB a VM over the limit on some runs.
     let warm = 100;
     assert!(pool.map(warm, |i| run(n + i).on(&rt)).iter().all(|o| is(o, RunStatus::Done)));
+    let heap0 = rt.stats().heap_used_mb;
     let mem0 = private_bytes();
     let t = Instant::now();
     let outs = pool.map(n, |i| run(i).on(&rt));
     let elapsed = t.elapsed();
     assert!(outs.iter().all(|o| is(o, RunStatus::Done)));
     let per_vm_mb = (private_bytes() - mem0) as f64 / n as f64 / 1048576.0;
-    let heap_mb = rt.stats().heap_used_mb / n as f64;
+    let heap_mb = (rt.stats().heap_used_mb - heap0) / n as f64;
     eprintln!("{n} isolates (created + one tick) in {elapsed:?} on {threads} threads; {per_vm_mb:.2} MB committed and {heap_mb:.2} MB used heap per VM");
     // On a machine that shares its cores the time says more about the neighbours than about Krebs: a busy Linux machine
     // took 10.7 s, and a build machine has two or three cores for it. Such a machine gets a bound that a VM ten times as
