@@ -22,7 +22,7 @@ use crate::world::{
     ActiveSet, CodeState, EnvState, Inbox, MarketState, RoomIdx, RoomMeta, RoomSnapshot, RoomsMeta, TerrainStore, UserIdx, UserState, World,
     WorldView,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use util::json::Json;
 use util::jsstr::JsStr;
@@ -448,10 +448,11 @@ fn num_of(o: &Obj, k: &str) -> Option<f64> {
 
 /// An upgraded `db` → a World. `terrain`: one per `rooms` doc in order (the native store), else from `rooms.terrain`.
 pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts) -> Result<(World, ImportReport), String> {
-    let env = db.env.clone().unwrap_or_default();
-    let chitin = env.get(key("chitin")).and_then(Val::as_obj).cloned();
+    let fields = db.env.as_ref().map(index_fields).unwrap_or_default();
+    let env = |k: &str| fields.get(k).copied();
+    let chitin = env("chitin").and_then(Val::as_obj);
     let resume = chitin.is_some();
-    let game_time = env.get(key("gameTime")).map_or(1.0, |v| parse_int(&crate::live::to_js_string(&crate::live::from_val(v))));
+    let game_time = env("gameTime").map_or(1.0, |v| parse_int(&crate::live::to_js_string(&crate::live::from_val(v))));
     let game_time = if game_time.is_finite() && game_time >= 0.0 { game_time as u64 } else { 1 };
     let mut report = ImportReport::default();
     let mut next_seq = 0u64;
@@ -488,7 +489,7 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
     let mut pcs = by_user("users.power_creeps");
     let mut notes = by_user("users.notifications");
     let mut messages = by_user("users.messages");
-    let env_str = |k: &str| env.get(key(k)).map(|v| crate::live::to_js_string(&crate::live::from_val(v)).to_string());
+    let env_str = |k: &str| env(k).map(|v| crate::live::to_js_string(&crate::live::from_val(v)).to_string());
 
     let mut users = Vec::with_capacity(users_docs.len());
     for (u, (seq, mut doc)) in users_docs.into_iter().enumerate() {
@@ -507,7 +508,7 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
         queue.reverse(); // ORDER-CONSOLE-COMMANDS: newest first
         let power_creeps: Vec<DocRef> = pcs.remove(&u).unwrap_or_default().into_iter().map(|(l, d)| Doc::new(seq_of(l), d)).collect();
         let mut segments = BTreeMap::new();
-        if let Some(Val::Obj(h)) = env.get(key(&format!("memorySegments:{id}"))) {
+        if let Some(Val::Obj(h)) = env(&format!("memorySegments:{id}")) {
             for (k, v) in h.iter() {
                 if let (Ok(n), Some(text)) = (k.as_str().parse::<u8>(), v.as_str()) {
                     segments.insert(n, JsStr::from_str(text));
@@ -574,7 +575,7 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
         }
     }
     report.pending_intents = db.docs("rooms.intents").len() + db.docs("users.intents").len();
-    let event_logs = env.get(key("roomEventLog:")).and_then(Val::as_obj).cloned().unwrap_or_default();
+    let event_logs = env("roomEventLog:").and_then(Val::as_obj).map(index_fields).unwrap_or_default();
 
     let mut snapshots = Vec::with_capacity(metas.len());
     let mut packed = Vec::with_capacity(metas.len());
@@ -586,7 +587,7 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
         if str_of(info, "status") == Some("out of borders") {
             walled.push(i as RoomIdx);
         }
-        let event_log = event_logs.get(key(name)).and_then(Val::as_str).unwrap_or("");
+        let event_log = event_logs.get(name.as_ref()).copied().and_then(Val::as_str).unwrap_or("");
         let map_view = env_str(&format!("mapView:{name}")).unwrap_or_default();
         snapshots.push(Arc::new(RoomSnapshot::from_docs(
             Arc::new(info.clone()),
@@ -599,7 +600,7 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
         )));
     }
 
-    let meta_val = |k: &str| chitin.as_ref().and_then(|c| c.get(key(k)).cloned());
+    let meta_val = |k: &str| chitin.and_then(|c| c.get(key(k)).cloned());
     let seed = meta_val("worldSeed").and_then(|v| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(opts.seed);
     let clock = match meta_val("clock") {
         Some(Val::Obj(c)) => VClock {
@@ -624,11 +625,11 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
     let mut w = World::new(seed, clock, Compat::new(profile), rooms_meta, terrain, snapshots, users);
     w.time = game_time;
     w.market = Arc::new(market);
-    let tick_rate = env.get(key("tickRate")).and_then(Val::as_f64).map_or(1000, |n| n as u32);
+    let tick_rate = env("tickRate").and_then(Val::as_f64).map_or(1000, |n| n as u32);
     let paused = env_str("mainLoopPaused").is_some_and(|p| p.trim().parse::<f64>().is_ok_and(|n| n != 0.0));
     w.env = Arc::new(EnvState { paused, tick_rate_ms: tick_rate, last_accessible_update: 0, status_dirty: true });
     let mut active = ActiveSet::default();
-    if let Some(Val::Arr(names)) = env.get(key("activeRooms")) {
+    if let Some(Val::Arr(names)) = env("activeRooms") {
         for n in names {
             if let Some(&r) = n.as_str().and_then(|n| index.get(n)) {
                 active.insert(r);
@@ -655,6 +656,15 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
         w.mods = m.iter().filter_map(|v| v.as_str().map(Box::from)).collect();
     }
     Ok((w, report))
+}
+
+/// Index the two large env objects once. Like Obj::get, use the first occurrence of a stored key
+fn index_fields(obj: &Obj) -> HashMap<&str, &Val> {
+    let mut fields = HashMap::with_capacity(obj.len());
+    for (k, v) in obj.iter() {
+        fields.entry(k.as_str()).or_insert(v);
+    }
+    fields
 }
 
 // ---- export ----
@@ -783,13 +793,22 @@ fn env_head(v: &WorldView, derived: bool) -> Obj {
     env.set(key("tickRate"), Val::Num(v.env.tick_rate_ms as f64));
     env.set(key("activeRooms"), Val::Arr(p.active.iter().map(|&r| s(name(r))).collect()));
     let mut event_logs = Obj::new();
+    // Append new room keys in traversal order. Keep Obj::set for replacements and JS array indices
+    let mut seen = HashSet::new();
+    let mut add = |obj: &mut Obj, k: Atom, value: &Arc<str>| {
+        if k.array_index().is_none() && seen.insert(k) {
+            obj.0.push((k, Val::Str(value.clone())));
+        } else {
+            obj.set(k, Val::Str(value.clone()));
+        }
+    };
     for &r in &live {
         let snap = &v.rooms[r as usize];
         if !snap.map_view.is_empty() {
-            env.set(key(&format!("mapView:{}", name(r))), s(&snap.map_view));
+            add(&mut env, key(&format!("mapView:{}", name(r))), &snap.map_view);
         }
         if !snap.event_log.is_empty() {
-            event_logs.set(key(name(r)), s(&snap.event_log));
+            add(&mut event_logs, key(name(r)), &snap.event_log);
         }
     }
     env.set(key("roomEventLog:"), Val::Obj(event_logs));
@@ -982,6 +1001,33 @@ pub fn export(v: &WorldView, profile: Profile) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_room_keys_keep_their_order_and_values() {
+        // The engine also accepts 10001 as a room name. In an event log it sorts as a JS array index
+        let text = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{
+                "mapView:E0S0":"east","mapView:W1N1":42,"mapView:W0N0":"",
+                "roomEventLog:":{"E0S0":"[2]","W0N0":false,"W1N1":"[1]","10001":"[3]"}
+            }}]},
+            {"name":"rooms","data":[{"_id":"W1N1"},{"_id":"W0N0"},{"_id":"E0S0"},{"_id":"10001"}]},
+            {"name":"rooms.terrain","data":[
+                {"room":"W1N1","terrain":"PLAIN"},{"room":"W0N0","terrain":"PLAIN"},
+                {"room":"E0S0","terrain":"PLAIN"},{"room":"10001","terrain":"PLAIN"}
+            ]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let opts = ImportOpts { seed: 1, profile: Profile::Private, now_ms: 1, nominal_tick_ms: 1000 };
+        let (w, _) = import(&text, &opts).unwrap();
+        let expected = r#"{"gameTime":1,"mainLoopPaused":"0","tickRate":1000,"activeRooms":[],"mapView:W1N1":"42","mapView:E0S0":"east","roomEventLog:":{"10001":"[3]","W1N1":"[1]","E0S0":"[2]"}}"#;
+        assert_eq!(obj_json(&env_head(&w.view(), false)), expected);
+    }
+
+    #[test]
+    fn duplicate_native_env_keys_keep_the_first_value() {
+        let k = key("mapView:W1N1");
+        let env = Obj(vec![(k, s("first")), (k, s("second"))]);
+        assert_eq!(index_fields(&env).get(k.as_str()).copied(), env.get(k));
+    }
 
     #[test]
     fn regexes() {
