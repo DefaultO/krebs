@@ -307,19 +307,40 @@ mod imp {
         }
     }
 
+    fn allowed_cpus(status: &str) -> Option<Vec<std::ops::RangeInclusive<u32>>> {
+        let list = status.lines().find_map(|line| line.strip_prefix("Cpus_allowed_list:"))?;
+        list.trim().split(',').map(|range| {
+            let (first, last) = range.split_once('-').unwrap_or((range, range));
+            let (first, last) = (first.parse().ok()?, last.parse().ok()?);
+            (first <= last).then_some(first..=last)
+        }).collect()
+    }
+
     pub fn physical_cores() -> Option<usize> {
-        // One entry per distinct sibling set = one per physical core.
+        // sysfs describes the host. Count each sibling set reachable by the calling thread once
+        let allowed = std::fs::read_to_string("/proc/thread-self/status").ok().and_then(|s| allowed_cpus(&s));
         let mut sets = std::collections::HashSet::new();
         for e in std::fs::read_dir("/sys/devices/system/cpu").ok()?.flatten() {
             let name = e.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("cpu") && name[3..].bytes().all(|b| b.is_ascii_digit()) && name.len() > 3 {
-                if let Ok(s) = std::fs::read_to_string(e.path().join("topology/thread_siblings_list")) {
-                    sets.insert(s.trim().to_string());
-                }
+            let Some(cpu) = name.to_string_lossy().strip_prefix("cpu").and_then(|n| n.parse::<u32>().ok()) else { continue };
+            if allowed.as_ref().is_some_and(|ranges| !ranges.iter().any(|r| r.contains(&cpu))) {
+                continue;
+            }
+            if let Ok(s) = std::fs::read_to_string(e.path().join("topology/thread_siblings_list")) {
+                sets.insert(s.trim().to_string());
             }
         }
-        (!sets.is_empty()).then_some(sets.len())
+        // A CPU quota can limit parallelism even with an unrestricted affinity mask
+        let n = sets.len();
+        (n > 0).then(|| std::thread::available_parallelism().map_or(n, |limit| n.min(limit.get())))
+    }
+
+    #[test]
+    fn cpu_affinity_accepts_ranges_and_single_cpus() {
+        let status = "Cpus_allowed:\t8d\nCpus_allowed_list:\t0,2-3,7\nMems_allowed_list:\t0\n";
+        assert_eq!(allowed_cpus(status).unwrap(), [0..=0, 2..=3, 7..=7]);
+        assert_eq!(allowed_cpus("Cpus_allowed_list:\t0-3,9-5"), None);
+        assert_eq!(allowed_cpus("Cpus_allowed:\t0f"), None);
     }
 
     pub fn process_memory() -> u64 {
