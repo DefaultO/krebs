@@ -72,7 +72,7 @@ async function main() {
       const busy = kind === 'rooms' || Object.keys(line.recorded.ops).length || line.recorded.activated.length;
       if (fixtures && !d && busy && (T % every === 0 || r.crash)) {
         const scenario = chitinDocs(line.scenario);
-        out[kind].push({ name: `recorded ${line.name}`, scenario, result: await proc.run(scenario) });
+        out[kind].push({ name: `recorded ${line.name}`, scenario, result: await proc.runFixture(scenario) });
       }
     }
   }

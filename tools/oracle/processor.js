@@ -153,9 +153,19 @@ function result(st, s) {
     storeErrors: capture.storeErrors });
 }
 
+// Keep raw replays available for diagnostics. Exclude missing driver APIs from fixture answers
+async function runFixture(s) {
+  const r = await run(s);
+  const respawn = 'reference/engine/src/processor/intents/terminal-nodes/respawn.js';
+  if (r.crash && !driver.terminalNodes && r.reached.includes(respawn)) {
+    throw new Error(`${s.room}: reference needs driver.terminalNodes for respawn. Check CHITIN_REFERENCE and the oracle driver`);
+  }
+  return r;
+}
+
 async function runAll(cases) {
   const out = [];
-  for (const c of cases) out.push(await run(c.scenario));
+  for (const c of cases) out.push(await runFixture(c.scenario));
   return out;
 }
 
@@ -197,7 +207,7 @@ async function cli() {
     const seed = Number(args[0] || 1), n = Number(args[1] || 100);
     for (let i = 0; i < n; i++) {
       const c = random(seed, i);
-      write({ name: c.name, scenario: c.scenario, result: await run(c.scenario) });
+      write({ name: c.name, scenario: c.scenario, result: await runFixture(c.scenario) });
     }
   } else {
     const rl = require('readline').createInterface({ input: process.stdin });
@@ -219,6 +229,6 @@ function main() {
 }
 
 // Exported before main() runs: global.js/cron.js require this module back while it is the entry point.
-module.exports = { run, runRoom, collections, prepare, idle, main, log };
+module.exports = { run, runRoom, runFixture, collections, prepare, idle, main, log };
 
 if (require.main === module) main();
