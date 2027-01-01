@@ -480,8 +480,12 @@ pub fn install(w: &mut World, results: Vec<RoomResult>) {
                 push_insert(w, &mut draft, doc);
             }
             // Flags inserted by room/intents (bulkFlags.insert) get their `_id` here, like objects.
-            let flags: Vec<Arc<Obj>> = draft.flags.iter().map(|f| if f.get(atom!("_id")).is_some() { f.clone() } else { with_new_id(w, f) }).collect();
-            draft.flags = flags.into();
+            for i in 0..draft.flags.len() {
+                if draft.flags[i].get(atom!("_id")).is_none() {
+                    let flag = with_new_id(w, &draft.flags[i]);
+                    Arc::make_mut(&mut draft.flags)[i] = flag;
+                }
+            }
             let next = Arc::new(RoomSnapshot::new(draft, w.time));
             let old = std::mem::replace(&mut w.rooms[room as usize], next);
             match r.index {
@@ -1376,14 +1380,18 @@ fn save(scope: RoomScope, prev: &RoomSnapshot, old_room_info: &O, mut activate: 
     out.inserts = objects.inserts;
     let objects: Vec<DocRef> = objects.items.into_iter().flatten().collect();
 
-    let mut flags = CowStore::new(prev.flags.iter().cloned());
-    bulk::apply(&mut flags, flag_ops);
-    let flags: Vec<Arc<Obj>> = flags.items.into_iter().flatten().chain(flags.inserts.into_iter().map(Arc::new)).collect();
+    let flags = if flag_ops.is_empty() {
+        prev.flags.clone()
+    } else {
+        let mut flags = CowStore::new(prev.flags.iter().cloned());
+        bulk::apply(&mut flags, flag_ops);
+        flags.items.into_iter().flatten().chain(flags.inserts.into_iter().map(Arc::new)).collect()
+    };
 
     let mut draft = RoomDraft {
         info,
         objects: Vec::new(),
-        flags: flags.into(),
+        flags,
         event_log: event_log.into(),
         map_view: map_view.into(),
         presence: Vec::new(),
@@ -3296,6 +3304,30 @@ pub(crate) mod tests {
         w.index = WorldIndex::default();
         w.next_seq = 10;
         w
+    }
+
+    #[test]
+    fn movement_reuses_flags_but_missing_ids_are_filled_on_install() {
+        let f = Fixture::new();
+        for missing in [false, true] {
+            let mut room = snapshot(&[creep("c1", 10, 10, &["move"], "{}", 0, "")]);
+            let mut flag = obj_of(r#"{"_id":"flag1","user":"u1","room":"W1N1","data":"a~1~1~5~5"}"#);
+            if missing {
+                flag.remove(atom!("_id"));
+            }
+            room.flags = Arc::new([Arc::new(flag)]);
+            let mut w = test_world(&f, vec![room]);
+            let before = w.rooms[0].flags.clone();
+            let counter = w.ids.counter();
+            let out = f.run(&w.rooms[0], intents(&[(U1, &[("c1", r#"{"move":{"direction":3,"id":"undefined"}}"#)])]));
+            assert!(Arc::ptr_eq(&out.next.as_ref().unwrap().flags, &before));
+            install(&mut w, vec![out]);
+            let after = &w.rooms[0].flags;
+            assert_eq!(Arc::ptr_eq(after, &before), !missing);
+            assert_eq!(before[0].get(atom!("_id")).is_none(), missing);
+            assert!(after[0].get(atom!("_id")).and_then(Val::as_str).is_some());
+            assert_eq!(w.ids.counter(), counter + u64::from(missing));
+        }
     }
 
     /// P4: a crashed room installs nothing but its notifications; foreign inserts land in their target
