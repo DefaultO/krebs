@@ -297,12 +297,12 @@ fn load_state(cfg: &Config, spec: &Json, dir: &str) -> World {
 /// `--tile N`: the scenario's rooms and players N times side by side, in a grid `ceil(√N)` copies wide. Each copy moves
 /// by whole sectors (every room keeps its kind) and at least one walled room away from the next, and gets its own
 /// ids (copy k in the first two hex digits of every 24-digit id) and usernames (`name_k` from the second copy on),
-/// rewritten everywhere in its rooms and players, Memory and flag names included. The first copy starts at its
+/// rewritten in rooms and players, including Memory and flag names. Code paths stay fixed. The first copy starts at its
 /// sector's corner (E10S30 becomes E0S0): bots that read room numbers as two digits need every copy
 /// below 100, so at most a 3×3 grid of a 21-room-wide region.
 fn tile(sc: &Json, copies: usize) -> Result<Json, String> {
     let rooms = sc.get("rooms").and_then(Json::as_array).ok_or("no rooms")?;
-    let players = sc.get("players").and_then(Json::as_array).cloned().unwrap_or_default();
+    let mut players = sc.get("players").and_then(Json::as_array).cloned().unwrap_or_default();
     if copies > 256 {
         return Err("--tile: at most 256 copies".into());
     }
@@ -323,6 +323,11 @@ fn tile(sc: &Json, copies: usize) -> Result<Json, String> {
     let cols = (1..).find(|c| c * c >= copies).unwrap_or(1);
     let names: Vec<String> = players.iter().filter_map(|p| p.get("username").and_then(Json::as_str)).map(String::from).collect();
     let letters = (if west { b'W' } else { b'E' }, if north { b'N' } else { b'S' });
+    // Code paths are relative to the scenario file and can contain room names, ids or usernames
+    let paths: Vec<_> = players.iter_mut().map(|p| {
+        let Json::Obj(fields) = p else { return None };
+        fields.iter().position(|(k, _)| k == "code").map(|i| (i, fields.remove(i)))
+    }).collect();
     let text = Json::Arr(vec![Json::Arr(rooms.clone()), Json::Arr(players)]).stringify();
     let (mut all_rooms, mut all_players) = (Vec::new(), Vec::new());
     for k in 0..copies {
@@ -335,7 +340,12 @@ fn tile(sc: &Json, copies: usize) -> Result<Json, String> {
             }
         }
         let Ok(Json::Arr(mut parts)) = Json::parse(&t) else { return Err("--tile: the rewritten scenario is not JSON".into()) };
-        let (Some(Json::Arr(p)), Some(Json::Arr(r))) = (parts.pop(), parts.pop()) else { return Err("--tile: no rooms".into()) };
+        let (Some(Json::Arr(mut p)), Some(Json::Arr(r))) = (parts.pop(), parts.pop()) else { return Err("--tile: no rooms".into()) };
+        for (player, path) in p.iter_mut().zip(&paths) {
+            if let (Json::Obj(fields), Some((i, code))) = (player, path) {
+                fields.insert((*i).min(fields.len()), code.clone());
+            }
+        }
         all_rooms.extend(r);
         all_players.extend(p);
     }
@@ -699,6 +709,22 @@ mod tests {
             )
         );
         assert!(super::tile(&Json::parse(r#"{"rooms":[{"name":"E1S1"},{"name":"W1S1"}]}"#).unwrap(), 2).is_err());
+    }
+
+    #[test]
+    fn tile_preserves_bot_paths() {
+        use util::json::Json;
+        let sc = Json::parse(
+            r#"{"rooms":[{"name":"E11S31"}],"players":[
+                {"username":"Bob","code":"Bob","id":"111111111111111111111111"},
+                {"username":"code","code":"E11S31/0123456789abcdef01234567/main.js","id":"222222222222222222222222"}]}"#,
+        )
+        .unwrap();
+        let tiled = super::tile(&sc, 2).unwrap();
+        let players = tiled.get("players").unwrap().as_array().unwrap();
+        let paths: Vec<_> = players.iter().map(|p| p.get("code").and_then(Json::as_str)).collect();
+        let path = "E11S31/0123456789abcdef01234567/main.js";
+        assert_eq!(paths, [Some("Bob"), Some(path), Some("Bob"), Some(path)]);
     }
 
     #[test]
