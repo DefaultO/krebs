@@ -461,7 +461,7 @@ fn valid_global_queue(name: &str, value: &Val) -> bool {
 /// Accept built-in market and power commands with stored field types.
 /// Treat queued `users.intents` as API submissions. Within each user they precede the runner in file order.
 /// The next global stage consumes them. Saving or exporting before that stage loses the queue.
-/// Accept `rooms.intents` only for stored directional creep moves in active rooms.
+/// In active rooms accept one stored directional creep move or tower repair per object.
 /// The next runner save merges fresh commands over them. Saving or forking first drops queued commands.
 /// Use [`import`] for normal saves, where executing stale commands would be unsafe
 pub fn import_for_replay(text: &str, opts: &ImportOpts) -> Result<World, String> {
@@ -505,6 +505,13 @@ fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
         return Err("inactive or duplicate room");
     }
     let entries = doc.get(key("users")).and_then(Val::as_obj).filter(|o| !o.is_empty()).ok_or("expected users")?;
+    let docs = &w.rooms[room as usize].objects;
+    let local_object = |raw: &str| {
+        let id = Id::new(raw).filter(|id| *id != Id::EMPTY)?;
+        let loc = w.index.objects.get(&id).filter(|loc| loc.room == room)?;
+        let i = docs.binary_search_by_key(&loc.seq, |d| d.seq).ok()?;
+        (docs[i].id() == id).then_some((docs[i].kind(), loc.owner))
+    };
     let mut users = Vec::new();
     for (uid, entry) in entries.iter() {
         let user = Id::new(uid.as_str()).filter(|id| *id != Id::EMPTY)
@@ -513,23 +520,33 @@ fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
             .and_then(Val::as_obj).filter(|o| !o.is_empty()).ok_or("expected only stored objects")?;
         let mut objects = Vec::new();
         for (id, value) in stored.iter() {
-            if matches!(id.as_str(), "" | "room") {
-                return Err("expected a creep id");
+            if id.as_str() == "room" {
+                return Err("expected an object id");
             }
-            let loc = Id::new(id.as_str()).and_then(|id| w.index.objects.get(&id))
-                .filter(|loc| loc.room == room && loc.owner == Some(user)).ok_or("unknown or unowned object")?;
-            let docs = &w.rooms[room as usize].objects;
-            let i = docs.binary_search_by_key(&loc.seq, |d| d.seq).map_err(|_| "missing object")?;
-            if docs[i].id().as_str() != id.as_str() || str_of(&docs[i].obj, "type") != Some("creep") {
-                return Err("expected a creep");
-            }
+            let (kind, _) = local_object(id.as_str()).filter(|(_, owner)| *owner == Some(user)).ok_or("unknown or unowned object")?;
             let commands = value.as_obj().filter(|o| o.len() == 1).ok_or("expected one command")?;
-            let movement = commands.get(key("move")).and_then(Val::as_obj).ok_or("expected a move")?;
-            // A sanitized move(direction) stores the missing target as the string "undefined"
-            if movement.len() != 2 || str_of(movement, "id") != Some("undefined")
-                || !num_of(movement, "direction").is_some_and(|n| (1.0..=8.0).contains(&n) && n.fract() == 0.0)
-            {
-                return Err("expected a stored directional move");
+            match kind {
+                "creep" => {
+                    let movement = commands.get(key("move")).and_then(Val::as_obj).ok_or("expected a move")?;
+                    // A sanitized move(direction) stores the missing target as the string "undefined"
+                    if movement.len() != 2 || str_of(movement, "id") != Some("undefined")
+                        || !num_of(movement, "direction").is_some_and(|n| (1.0..=8.0).contains(&n) && n.fract() == 0.0)
+                    {
+                        return Err("expected a stored directional move");
+                    }
+                }
+                "tower" => {
+                    let repair = commands.get(key("repair")).and_then(Val::as_obj).ok_or("expected a repair")?;
+                    // Tower.repair sends only an id. The sanitized x and y become null over JSON
+                    if repair.len() != 3 || repair.get(key("x")) != Some(&Val::Null) || repair.get(key("y")) != Some(&Val::Null) {
+                        return Err("expected a stored tower repair");
+                    }
+                    let (target, _) = str_of(repair, "id").and_then(local_object).ok_or("missing repair target")?;
+                    if target.parse().ok().and_then(C::construction_cost).is_none() {
+                        return Err("expected a repairable structure");
+                    }
+                }
+                _ => return Err("expected a creep or tower"),
             }
             objects.push((id.as_str().into(), commands.clone()));
         }

@@ -768,6 +768,96 @@ mod tests {
         }
     }
 
+    #[test]
+    fn replay_tower_repairs_keep_stored_order() {
+        use crate::loki::{import, import_for_replay, ImportOpts};
+        use crate::processor::{install, process_room, TickCtx};
+
+        let opts = ImportOpts { seed: 7, profile: Profile::Private, now_ms: 1000, nominal_tick_ms: 1000 };
+        let db = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":10,"activeRooms":["W1N1"]}}]},
+            {"name":"users","data":[{"_id":"u","active":1,"cpu":100,"cpuAvailable":1000},{"_id":"v"}]},
+            {"name":"rooms","data":[{"_id":"W1N1","status":"normal"},{"_id":"W2N1","status":"normal"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"},{"room":"W2N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[
+                {"_id":"a","type":"tower","user":"u","room":"W1N1","x":10,"y":12,"store":{"energy":100}},
+                {"_id":"b","type":"tower","user":"u","room":"W1N1","x":11,"y":12,"store":{"energy":100}},
+                {"_id":"r","type":"road","room":"W1N1","x":13,"y":12,"hits":4800,"hitsMax":5000,"nextDecayTime":1800},
+                {"_id":"s","type":"road","room":"W1N1","x":14,"y":12,"hits":4800,"hitsMax":5000,"nextDecayTime":1800},
+                {"_id":"c","type":"creep","user":"u","room":"W1N1","name":"C","x":20,"y":20,"ageTime":200,
+                 "hits":100,"hitsMax":100,"fatigue":0,"body":[{"type":"move","hits":100}],"store":{}}]},
+            {"name":"rooms.intents","data":[{"room":"W1N1","users":{"u":{"objects":{
+                "b":{"repair":{"id":"r","x":null,"y":null}},
+                "a":{"repair":{"id":"r","x":null,"y":null}},
+                "c":{"move":{"id":"undefined","direction":3}}
+            }}}}]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let (mut normal, report) = import(&db, &opts).unwrap();
+        assert_eq!(report.pending_intents, 1);
+        assert!(save_run(&mut normal, vec![]).buckets.is_empty());
+
+        // Whichever tower repairs first fills the road. A fresh retarget must keep b's position
+        let event = |tower: &str, road: &str| format!(
+            r#"{{"event":7,"objectId":"{tower}","data":{{"targetId":"{road}","amount":800,"energySpent":10}}}}"#
+        );
+        let depleted = db.replace(r#""cpuAvailable":1000"#, r#""cpuAvailable":-5"#);
+        for (data, clean) in [(&depleted, None), (&db, Some(0.0)), (&db, Some(0.75))] {
+            let mut w = import_for_replay(data, &opts).unwrap();
+            let (jobs, mut outs) = users_to_run(&w, w.time);
+            if let Some(ms) = clean {
+                let mut out = super::output(jobs[0].user, RunStatus::Done, None);
+                out.used_clean_ms = ms;
+                out.used_time = 1;
+                let j = Json::parse(r#"{"count":1,"intents":{"W1N1":{"b":{"repair":{"id":"s","x":null,"y":null}}}}}"#).unwrap();
+                out.intents = Some(crate::intents::parse_store_output(&j, &w.meta));
+                outs.push(out);
+            } else {
+                assert!(matches!(outs[0].status, RunStatus::Skipped));
+            }
+            let mut saved = save_run(&mut w, outs);
+            assert_eq!(w.users[0].doc.get(atom!("cpuAvailable")), Some(&Val::Num(if clean.is_some() { 1099.0 } else { 95.0 })));
+            assert_eq!(w.active.take(), [0]);
+            let ctx = TickCtx {
+                time: w.time, vnow: w.clock.at(w.time), seed: w.seed, compat: &w.compat, config: &w.config,
+                meta: &w.meta, terrain: &w.terrain, access: &w.access, users: &w.users, user_ids: &w.user_ids,
+                hooks: &Default::default(), order_override: None,
+            };
+            let result = process_room(&ctx, 0, &w.rooms[0], saved.buckets.remove(&0).unwrap());
+            assert_eq!(result.crashed, None);
+            install(&mut w, vec![result]);
+            let room = &w.rooms[0];
+            let events = if clean.is_some() { format!("{},{}", event("b", "s"), event("a", "r")) } else { event("b", "r") };
+            assert_eq!(&*room.event_log, format!("[{events}]"));
+            let docs = &room.objects;
+            let energy = |i: usize| docs[i].obj.get(atom!("store")).and_then(Val::as_obj).unwrap().get(atom!("energy")).and_then(Val::as_f64);
+            assert_eq!(energy(0), Some(if clean.is_some() { 90.0 } else { 100.0 }));
+            assert_eq!(energy(1), Some(90.0));
+            assert_eq!(docs[2].obj.get(atom!("hits")), Some(&Val::Num(5000.0)));
+            assert_eq!(docs[3].obj.get(atom!("hits")), Some(&Val::Num(if clean.is_some() { 5000.0 } else { 4800.0 })));
+            assert_eq!(docs[4].obj.get(atom!("x")), Some(&Val::Num(21.0)));
+            assert!(save_run(&mut w, vec![]).buckets.is_empty());
+        }
+        for bad in [
+            db.replace(r#""type":"tower","user":"u""#, r#""type":"tower","user":"v""#),
+            db.replace(r#""type":"tower","user":"u""#, r#""type":"tower""#),
+            db.replace(r#""type":"tower""#, r#""type":"creep""#),
+            db.replace(r#""type":"tower","user":"u","room":"W1N1""#, r#""type":"tower","user":"u","room":"W2N1""#),
+            db.replace(r#""type":"road","room":"W1N1""#, r#""type":"road","room":"W2N1""#),
+            db.replace(r#""id":"r""#, r#""id":"""#),
+            db.replace(r#""id":"r""#, r#""id":"absent""#),
+            db.replace(r#""id":"r""#, r#""id":"c""#),
+            db.replace(r#""id":"r""#, r#""id":3"#),
+            db.replace(r#""y":null"#, r#""y":null,"extra":1"#),
+            db.replace(r#""x":null,"#, ""),
+            db.replace(r#""y":null"#, r#""y":12"#),
+            db.replace(r#""repair":"#, r#""attack":"#),
+            db.replace(r#""repair":"#, r#""move":{},"repair":"#),
+        ] {
+            assert_ne!(bad, db);
+            assert!(import_for_replay(&bad, &opts).is_err_and(|e| e.starts_with("rooms.intents[0]:")));
+        }
+    }
+
     /// Undoes gen.js's `{"$repeat": [char, n]}` compaction.
     fn expand(j: &Json) -> Json {
         match j {
