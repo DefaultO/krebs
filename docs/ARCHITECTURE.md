@@ -1756,8 +1756,10 @@ subset incl. `$ne: null`, over WorldView reads + Commands; `storage.env.get/set`
   *(not built: per-sector segments rewritten on pointer change, a per-tick change log. Bot Memory churn makes a
   per-tick log larger than a snapshot every few seconds; terrain, 2/3 of the file, is the next thing to split out.)*
 * **Atomicity / crash safety**: temp file → fsync → the old file renamed `world.bin.prev` → rename. Recovery loads
-  `world.bin`, else (missing, or a checksum fails) `world.bin.prev`, else a legacy `<data>/db.json`, which is then
-  migrated (store written, renamed `db.json.migrated`). Loss ≤ one interval of game state (same as Loki autosave).
+  `world.bin`, then tries `world.bin.prev` if the first file is missing or damaged.
+  If either file exists and neither loads, recovery reports the error. Only when both files are absent
+  does recovery migrate `<data>/db.json` (write the store and rename the input to `db.json.migrated`).
+  An unreadable legacy file also stops recovery. A crash normally costs at most one save interval.
   Restart = global reset for every VM (as vanilla).
 * **Loki import** (`chitin import db.json`): `collections[].data` in file order defines RoomIdx (rooms), seq
   (rooms.objects) and UserIdx; ids kept (`IdGen::mark_imported`); env keys `gameTime`, `memory:*`,

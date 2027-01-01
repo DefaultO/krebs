@@ -87,8 +87,7 @@ pub fn save(data: &Path, view: &WorldView, profile: Profile) -> std::io::Result<
     write_with(&path(data), Some(&prev(data)), |f| encode(view, profile, f))
 }
 
-/// The newest checkpoint of `data`, if there is one: the store (else its previous version, when the newest is
-/// missing or damaged), else a legacy db.json, which is then migrated (the store written, db.json renamed).
+/// Load the newest valid checkpoint. Migrate a legacy db.json only when both binary files are absent
 pub fn load(data: &Path, opts: &ImportOpts) -> Option<Result<(World, ImportReport), String>> {
     // a file that is there and cannot be read is a damaged world, not a missing one: a missing one gets generated afresh,
     // and the next save would replace what is on disk
@@ -101,7 +100,8 @@ pub fn load(data: &Path, opts: &ImportOpts) -> Option<Result<(World, ImportRepor
         Some(Ok(w)) => return Some(Ok(w)),
         other => other,
     };
-    if let Some(Ok(w)) = read(&prev(data)) {
+    let previous = read(&prev(data));
+    if let Some(Ok(w)) = previous {
         let why = match &newest {
             Some(Err(e)) => e.clone(),
             _ => format!("{} is missing", path(data).display()),
@@ -109,10 +109,15 @@ pub fn load(data: &Path, opts: &ImportOpts) -> Option<Result<(World, ImportRepor
         eprintln!("warning: {why}; loaded {} (tick {})", prev(data).display(), w.0.time);
         return Some(Ok(w));
     }
-    if newest.is_some() {
-        return newest;
+    // An import may leave a db.json from a different world in the same directory
+    if let Some(error) = newest.or(previous) {
+        return Some(error);
     }
-    let text = std::fs::read_to_string(legacy_path(data)).ok()?;
+    let text = match std::fs::read_to_string(legacy_path(data)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(Err(format!("{}: {e}", legacy_path(data).display()))),
+    };
     Some(loki::import(&text, opts).and_then(|(w, report)| {
         let err = |e: std::io::Error| format!("migrating {}: {e}", legacy_path(data).display());
         save(data, &w.view(), w.compat.profile).map_err(err)?;
@@ -487,6 +492,41 @@ mod tests {
         assert_eq!(heard.recv(), Ok(true));
         assert_eq!(writer.finish(w.view()), Ok(()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_primary_reports_a_damaged_backup_even_with_a_legacy_world() {
+        let opts = ImportOpts { seed: 3, profile: Profile::Private, now_ms: 1, nominal_tick_ms: 1000 };
+        let dir = std::env::temp_dir().join(format!("krebs-backup-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        assert!(load(&dir, &opts).is_none());
+        std::fs::write(prev(&dir), b"damaged").unwrap();
+        assert!(matches!(load(&dir, &opts), Some(Err(e)) if e.contains("world.bin.prev")));
+
+        let older = r#"{"collections":[{"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":19}}]}]}"#;
+        std::fs::write(legacy_path(&dir), older).unwrap();
+        assert!(matches!(load(&dir, &opts), Some(Err(e)) if e.contains("world.bin.prev")));
+        assert_eq!(std::fs::read(prev(&dir)).unwrap(), b"damaged");
+        assert_eq!(std::fs::read_to_string(legacy_path(&dir)).unwrap(), older);
+        assert!(!path(&dir).exists() && !dir.join("db.json.migrated").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unreadable_legacy_world_is_reported() {
+        let opts = ImportOpts { seed: 3, profile: Profile::Private, now_ms: 1, nominal_tick_ms: 1000 };
+        let dir = std::env::temp_dir().join(format!("krebs-legacy-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let legacy = legacy_path(&dir);
+        std::fs::write(&legacy, [0xff]).unwrap();
+        assert!(matches!(load(&dir, &opts), Some(Err(e)) if e.contains("db.json")));
+        assert_eq!(std::fs::read(&legacy).unwrap(), [0xff]);
+
+        std::fs::remove_file(&legacy).unwrap();
+        std::fs::create_dir(&legacy).unwrap();
+        assert!(matches!(load(&dir, &opts), Some(Err(e)) if e.contains("db.json")));
+        assert!(!path(&dir).exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A legacy db.json is migrated once; a damaged store falls back to the previous one.
