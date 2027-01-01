@@ -217,6 +217,121 @@ fn room_access_starts_at_the_imported_tick() {
     assert!(resumed.access.status.is_empty());
 }
 
+const COMMANDS: &str = r#"{"collections":[
+    {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{}}]},
+    {"name":"users","data":[{"_id":"2"}]},
+    {"name":"users.console","adaptiveBinaryIndices":true,
+     "binaryIndices":{"user":{"name":"user","dirty":false,"values":[1,0]}},
+     "data":[{"_id":"old","user":"2","hidden":true,"expression":"Memory.winner='old'"},
+             {"_id":"new","user":"2","hidden":true,"expression":"Memory.winner='new'"}]}
+]}"#;
+
+#[test]
+fn console_order_survives_export_with_an_adaptive_index() {
+    let order = |text: &str| {
+        let (w, _) = import(text, &opts()).unwrap();
+        w.users[0].console_queue.iter().map(|d| d.get(Atom::intern("_id")).unwrap().as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(order(COMMANDS), ["new", "old"]);
+    let text = export(&import(COMMANDS, &opts()).unwrap().0.view(), Profile::Mmo);
+    let db = Json::parse(&text).unwrap();
+    let console = db.get("collections").unwrap().as_array().unwrap().iter()
+        .find(|c| c.get("name").and_then(Json::as_str) == Some("users.console")).unwrap();
+    assert_eq!(console.get("data").unwrap().as_array().unwrap()[0].get("_id").unwrap().as_str(), Some("old"));
+    assert_eq!(console.get("adaptiveBinaryIndices").and_then(Json::as_bool), Some(true));
+    let user = console.get("binaryIndices").unwrap().get("user").unwrap();
+    assert_eq!(user.get("dirty").and_then(Json::as_bool), Some(false));
+    assert_eq!(user.get("values").unwrap().stringify(), "[1,0]");
+    assert_eq!(order(&text), ["new", "old"]);
+    // Legacy native and JSON checkpoints store commands in reverse execution order
+    let legacy = text.replace(r#""dirty":false,"values":[1,0]"#, r#""dirty":true,"values":[]"#)
+        .replace(r#""adaptiveBinaryIndices":true"#, r#""adaptiveBinaryIndices":false"#);
+    assert_ne!(text, legacy);
+    assert_eq!(order(&legacy), ["new", "old"]);
+}
+
+const POWER_CREEPS: &str = r#"{"databaseVersion":1.5,"collections":[
+    {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{}}]},
+    {"name":"rooms","data":[]},{"name":"rooms.objects","data":[]},{"name":"market.orders","data":[]},
+    {"name":"users","data":[{"_id":"10"},{"_id":"2"}]},
+    {"name":"users.power_creeps","adaptiveBinaryIndices":true,
+     "binaryIndices":{"user":{"name":"user","dirty":false,"values":[2,0,4,3,1]}},
+     "data":[
+        {"_id":"a","user":"2","name":"Alpha","$loki":2},
+        {"_id":"b","user":"10","name":"Bravo","$loki":4},
+        {"_id":"c","user":"2","name":"Charlie","$loki":5},
+        {"_id":"d","user":"10","name":"Delta","$loki":6},
+        {"_id":"e","user":"2","name":"Echo","$loki":9}
+     ]}
+]}"#;
+
+fn power_creep_ids(w: &engine::world::World) -> Vec<String> {
+    w.users.iter().flat_map(|u| u.power_creeps.iter()).map(|d| d.id().as_str().to_string()).collect()
+}
+
+#[test]
+fn power_creep_query_and_collection_order() {
+    let (w, _) = import(POWER_CREEPS, &opts()).unwrap();
+    let expected = ["d", "b", "c", "a", "e"];
+    assert_eq!(power_creep_ids(&w), expected);
+    assert_eq!(power_creep_ids(&engine::loki::import_for_replay(POWER_CREEPS, &opts()).unwrap()), expected);
+
+    let text = export(&w.view(), Profile::Mmo);
+    let db = Json::parse(&text).unwrap();
+    let pcs = db.get("collections").unwrap().as_array().unwrap().iter()
+        .find(|c| c.get("name").and_then(Json::as_str) == Some("users.power_creeps")).unwrap();
+    let ids: Vec<_> = pcs.get("data").unwrap().as_array().unwrap().iter().map(|d| d.get("_id").unwrap().as_str().unwrap()).collect();
+    assert_eq!(ids, ["a", "b", "c", "d", "e"]);
+    assert_eq!(pcs.get("adaptiveBinaryIndices").and_then(Json::as_bool), Some(true));
+    let user = pcs.get("binaryIndices").unwrap().get("user").unwrap();
+    assert_eq!(user.get("dirty").and_then(Json::as_bool), Some(false));
+    assert_eq!(user.get("values").unwrap().stringify(), "[2,0,4,3,1]");
+    let (loaded, _) = import(&text, &opts()).unwrap();
+    assert_eq!(power_creep_ids(&loaded), expected);
+    assert_eq!(export(&loaded.view(), Profile::Mmo), text);
+}
+
+#[test]
+fn power_creep_checkpoint_keeps_query_order() {
+    let (mut w, _) = import(&POWER_CREEPS.replace("binaryIndices", "noIndex"), &opts()).unwrap();
+    // A backend update moves a document to the front without changing its creation sequence
+    let user = Arc::get_mut(&mut w.users[1]).unwrap();
+    Arc::make_mut(&mut user.power_creeps).swap(0, 1);
+    let dir = std::env::temp_dir().join(format!("krebs-pcs-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    engine::persist::save(&dir, &w.view(), Profile::Mmo).unwrap();
+    let (loaded, _) = engine::persist::load(&dir, &opts()).unwrap().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(power_creep_ids(&loaded), ["b", "d", "c", "a", "e"]);
+    assert_eq!(export(&loaded.view(), Profile::Mmo), export(&w.view(), Profile::Mmo));
+}
+
+#[test]
+fn power_creep_index_rebuilds_and_validation() {
+    let order = |text: &str| power_creep_ids(&import(text, &opts()).unwrap().0);
+    let creation = ["b", "d", "a", "c", "e"];
+    let indexed = ["d", "b", "c", "a", "e"];
+    let lazy = POWER_CREEPS.replace("Indices\":true", "Indices\":false");
+    assert_eq!(order(&lazy), indexed);
+    assert_eq!(order(&lazy.replace("dirty\":false", "dirty\":true")), creation);
+    assert_eq!(order(&POWER_CREEPS.replace("dirty\":false", "dirty\":true")), indexed);
+    assert_eq!(order(&POWER_CREEPS.replace("binaryIndices", "noIndex")), creation);
+    assert_eq!(order(&POWER_CREEPS.replace("1.5", "1.4")), creation);
+    assert_eq!(order(&POWER_CREEPS.replace("dirty\":false", "dirty\":null")), creation);
+    assert_eq!(order(&POWER_CREEPS.replace(r#"{"_id":"a""#, r#"null,{"_id":"a""#)), creation);
+    for bad in ["[2,0,4,3]", "[2,0,4,3,3]", "[2,0,4,3,5]", "[2,-1,4,3,1]", "[2,0.5,4,3,1]", "[3,1,2,0,4]"] {
+        assert_eq!(order(&POWER_CREEPS.replace("[2,0,4,3,1]", bad)), creation, "{bad}");
+    }
+
+    // The v5 converter updates every power creep in data order
+    let old = POWER_CREEPS.replace("Version\":9", "Version\":4");
+    assert_eq!(order(&old), ["d", "b", "e", "c", "a"]);
+    assert_eq!(order(&old.replace("1.5", "1.4")), ["d", "b", "e", "c", "a"]);
+    assert_eq!(order(&old.replace("[2,0,4,3,1]", "[]")), creation);
+    assert_eq!(order(&old.replace("binaryIndices", "noIndex")), creation);
+    assert_eq!(order(&old.replace("Indices\":true", "Indices\":false")), creation);
+}
+
 /// A generated world with a user carrying every per-user piece, flags, event logs, market docs and an active set:
 /// export → import → export gives the same text (a checkpoint resumes exactly).
 #[test]
