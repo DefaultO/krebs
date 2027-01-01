@@ -43,4 +43,14 @@ const KEEPER_BODY = 'tough,tough,move,move,attack,attack,ranged_attack,ranged_at
   add(s);
 }
 
+for (const [user, road] of [['3', false], ['3', true], ['2', true]]) {
+  const s = scenario((user === '3' ? 'keeper' : 'invader') + ' near legacy swamp' + (road ? ' with road' : ''),
+    { room: 'W4N4', tags: ['common/fake-runtime.js:131'] });
+  s.creep(20, 20, { user, body: 'attack,move' });
+  if (user === '3') s.source(24, 20);
+  else s.creep(24, 20, { body: 'move' });
+  if (road) s.road(21, 20);
+  s.object('swamp', 21, 20);
+  add(s);
+}
 module.exports = cases;
