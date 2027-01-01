@@ -36,6 +36,14 @@ pub fn run(w: &mut World, ctx: &GlobalCtx) {
 /// Supply a predicate over the grid from before room processing. It receives the source and destination
 /// rooms for both sends and market deals. Direct intershard deals bypass it
 pub fn run_with_terminal_connection(w: &mut World, ctx: &GlobalCtx, terminal_connection: &dyn Fn(&str, &str) -> bool) {
+    run_with_object_ops(w, ctx, terminal_connection, |_| {});
+}
+
+/// Run the same stage as [`run_with_terminal_connection`] and observe its pending `rooms.objects` writes.
+/// After movement, power and market processing, `observe` receives one batch in bulk order, even if empty.
+/// The writes have not been applied. Inserts can still lack generated IDs.
+/// Return normally to avoid interrupting settlement. Defer external effects until the stage and its hooks return
+pub fn run_with_object_ops(w: &mut World, ctx: &GlobalCtx, terminal_connection: &dyn Fn(&str, &str) -> bool, observe: impl FnOnce(&[DbOp])) {
     let mut bulk_objects = Bulk::new();
 
     // creeps (global.js:33-43), in collection order of the getInterRoom query
@@ -63,6 +71,7 @@ pub fn run_with_terminal_connection(w: &mut World, ctx: &GlobalCtx, terminal_con
         market::run(&mut s);
         s.into_ops()
     };
+    observe(&ops.objects);
     apply(w, ops);
 
     w.global_intents.clear(); // driver.clearGlobalIntents()
