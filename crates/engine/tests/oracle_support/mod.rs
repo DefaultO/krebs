@@ -109,7 +109,7 @@ pub fn verdict(c: &Case, actual: impl FnOnce() -> Result<Json, String>) -> Verdi
     let f_rows = strs(c.result.get("fRows"));
     let mut expected = c.result.get("outcome").cloned().unwrap_or(Json::Null);
     if f_rows == ["BUG-DOTKEY-INC"] {
-        fold_dotted_incs(&mut expected);
+        fold_dotted_incs(c, &mut expected);
     } else if !f_rows.is_empty() {
         return Verdict::Skip(format!("F rows {f_rows:?}"));
     }
@@ -235,17 +235,28 @@ pub fn fuzz(kind: &str, script: &str, replay: impl Fn(&Case) -> Verdict) {
     assert!(written.is_empty(), "fuzz found {} enforced {kind} case(s) that differ from the official engine", written.len());
 }
 
-/// BUG-DOTKEY-INC: Loki's `$inc: {"a.b": n}` leaves a literal `"a.b"` key holding the increments; the fix adds
-/// them to the nested `a.b` instead. Applied to every top-level doc key of every outcome collection.
-fn fold_dotted_incs(outcome: &mut Json) {
-    let Json::Obj(colls) = outcome else { return };
-    for (_, docs) in colls.iter_mut() {
-        let Json::Arr(docs) = docs else { continue };
-        for doc in docs.iter_mut() {
-            let Json::Obj(fields) = doc else { continue };
-            let dotted: Vec<(String, f64)> = fields.iter().filter(|(k, _)| k.contains('.')).filter_map(|(k, v)| v.as_f64().map(|n| (k.clone(), n))).collect();
-            fields.retain(|(k, _)| !k.contains('.'));
-            for (key, n) in dotted {
+/// BUG-DOTKEY-INC: Loki adds to a literal "a.b" key. Project only this batch's increments
+/// onto the nested values. Preserve literal fields already present in the input
+fn fold_dotted_incs(c: &Case, outcome: &mut Json) {
+    let Some(Json::Obj(batches)) = c.result.get("ops") else { return };
+    for (collection, batch) in batches {
+        let Json::Arr(writes) = batch else { continue };
+        let Some(Json::Arr(docs)) = outcome.get_mut(collection) else { continue };
+        let Some(Json::Arr(input)) = c.scenario.get("db").and_then(|db| db.get(collection)) else { continue };
+        for op in writes {
+            let Some(id) = op.get("id") else { continue };
+            let Some(Json::Obj(inc)) = op.get("update").and_then(|u| u.get("$inc")) else { continue };
+            for (key, value) in inc.iter().filter(|(k, _)| k.contains('.')) {
+                let Some(n) = value.as_f64() else { continue };
+                let Some(Json::Obj(fields)) = docs.iter_mut().find(|d| d.get("_id") == Some(id)) else { continue };
+                let prior = input.iter().find(|d| d.get("_id") == Some(id)).and_then(|d| d.get(key));
+                if let Some(old) = prior {
+                    if let Some((_, v)) = fields.iter_mut().find(|(k, _)| k == key) {
+                        *v = old.clone();
+                    }
+                } else {
+                    fields.retain(|(k, _)| k != key);
+                }
                 let mut cur = &mut *fields;
                 let parts: Vec<&str> = key.split('.').collect();
                 for p in &parts[..parts.len() - 1] {
