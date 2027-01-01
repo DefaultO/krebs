@@ -263,11 +263,10 @@ impl<S: Stages> TickLoop<S> {
         if g > w.env.last_accessible_update + 20 {
             // main.js:79-83, rebuilt only when something can have changed (§2.5)
             if w.env.status_dirty || w.access.status.values().any(|(_, ts)| ts.is_some()) {
+                env_mut(w).status_dirty = false;
                 refresh_access(w, w.clock.at(g));
             }
-            let env = env_mut(w);
-            env.last_accessible_update = g;
-            env.status_dirty = false;
+            env_mut(w).last_accessible_update = g;
         }
         self.crons(w, g);
         self.stage(w, Stage::NotifyRoomsDone);
@@ -368,7 +367,12 @@ fn env_mut(w: &mut World) -> &mut EnvState {
 /// :498-524 updateRoomStatusData over the `rooms` docs.
 fn refresh_access(w: &mut World, now: i64) {
     let version = w.access.version + 1;
-    w.access = Arc::new(AccessSnapshot::build(&w.meta, &w.rooms, now, version));
+    let (access, pending) = AccessSnapshot::build_with_pending_open(&w.meta, &w.rooms, now, version);
+    w.access = Arc::new(access);
+    if pending {
+        // The deadline has dropped out of room status, but the room is still inaccessible until the next refresh
+        env_mut(w).status_dirty = true;
+    }
 }
 
 /// The server: runtime, pool, processor, backend.
@@ -833,6 +837,27 @@ mod tests {
         assert_eq!(w.time, 3);
         assert!(t0.elapsed() >= Duration::from_millis(250), "{:?}", t0.elapsed());
         assert!(!w.env.paused);
+    }
+
+    #[test]
+    fn open_time_on_a_refresh_waits_one_more_period() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut lp = TickLoop::new(Fake::new(Box::new(|_, _| Vec::new())), hooks(vec![]), rx);
+        let mut w = world(1, 0);
+        w.rooms[0] = room("W1N1", &format!(r#""status":"normal","openTime":{}"#, w.clock.at(42)));
+        env_mut(&mut w).status_dirty = true;
+        for _ in 0..42 {
+            lp.tick(&mut w);
+        }
+        assert!(!w.access.is_accessible(0));
+        assert!(w.access.status.is_empty());
+        for _ in 0..20 {
+            lp.tick(&mut w);
+        }
+        assert!(!w.access.is_accessible(0));
+        lp.tick(&mut w);
+        assert!(w.access.is_accessible(0));
+        assert!(!w.env.status_dirty);
     }
 
     /// TICK-ACCESSIBLE: refresh when G > last + 20 (21-tick period), statuses at vclock(G) (CLK-ROOM-STATUS).
