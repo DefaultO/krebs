@@ -129,6 +129,39 @@ fn export_import_round_trip() {
     }
 }
 
+#[test]
+fn live_imported_ids_stay_reserved_after_resume() {
+    use engine::{coll, ids::IdGen, persist};
+
+    let dir = std::env::temp_dir().join(format!("krebs-reserved-ids-{}", std::process::id()));
+    for profile in [Profile::Private, Profile::Mmo] {
+        let opts = ImportOpts { profile, ..opts() };
+        let mut ids = IdGen::new(opts.seed, profile);
+        let (first, second, third, fourth) = (ids.next(), ids.next(), ids.next(), ids.next());
+        // Reserve the next id, then a later one to check that a free id is still used
+        for (reserved, expected) in [(second, third), (third, second)] {
+            let db = r#"{"collections":[{"name":"users","data":[{"_id":"reserved"}]}]}"#.replace("reserved", reserved.as_str());
+            let (mut live, _) = import(&db, &opts).unwrap();
+            assert_eq!(live.ids.next(), first);
+            let view = live.view();
+            let (json, _) = import(&export(&view, profile), &opts).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            persist::save(&dir, &view, profile).unwrap();
+            let (binary, _) = persist::load(&dir, &opts).unwrap().unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+
+            for (source, mut world) in [("live", live), ("json", json), ("binary", binary)] {
+                coll::write(&mut world, "users", vec![coll::Write::Insert(Obj::new()), coll::Write::Insert(Obj::new())]).unwrap();
+                assert_eq!(world.users.len(), 3, "{profile:?} {source}");
+                assert_eq!(world.users[0].id, reserved);
+                assert_eq!(world.users[1].id, expected, "{profile:?} {source}");
+                assert_eq!(world.users[2].id, fourth, "{profile:?} {source}");
+                assert_eq!(world.ids.counter(), 4);
+            }
+        }
+    }
+}
+
 /// The launcher's shipped db.json (version 7) imports through the migrations: 121 rooms, 339 objects, legacy
 /// stores converted, the four rooms marked `active` in the active set. Skipped without reference/.
 #[test]
