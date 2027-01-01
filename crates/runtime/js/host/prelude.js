@@ -20,9 +20,9 @@
 //                           adapters over the natives, runs runtime.js's _init, deletes every bootstrap global
 //                           (user-vm.js:42-56; only `global` survives) and returns the __tick function.
 //   out = tick(meta, blobs, eventLogs, memory, segments, foreignSegment, modules, plans)
-//     meta            per-user JSON string (§6.6 FROZEN shape; cpu/cpuBucket null = Infinity). `codeVersion` becomes
-//                     vanilla's userCodeTimestamp, which bots read as module.timestamp / require.timestamp: it
-//                     must be the active branch's `timestamp` (data.js:197, `|| 0`), not CodeState.version.
+//     meta            per-user JSON string (section 6.6 FROZEN shape, cpu/cpuBucket null = Infinity). The active branch's
+//                     codeTimestamp supplies module.timestamp and require.timestamp (data.js:204).
+//                     Older inputs, including the API oracle, put that timestamp in codeVersion
 //     blobs           array parallel to meta.rooms: true for a room, whose blob JSON string natives.blob(i) returns
 //                     (the host puts it together only when asked: a room the VM holds needs its plan alone), a
 //                     blob JSON string itself, or null/undefined (not a room)
@@ -338,7 +338,7 @@
                 userObjects: userObjects,
                 user: meta.user,
                 userCode: codeModules,
-                userCodeTimestamp: meta.codeVersion,
+                userCodeTimestamp: meta.codeTimestamp === undefined ? meta.codeVersion : meta.codeTimestamp,
                 userMemory: {data: vmMemory || "", userId: me},
                 consoleCommands: meta.consoleCommands,
                 time: meta.time,
