@@ -481,6 +481,32 @@ fn code_version_change_resets() {
 }
 
 #[test]
+fn map_grid_keeps_initial_access_until_global_reset() {
+    let db = r#"{"collections":[
+        {"name":"users","data":[{"_id":"u0"}]},
+        {"name":"rooms","data":[{"_id":"W2N1","status":"normal","openTime":1600000150000}]},
+        {"name":"rooms.terrain","data":[{"room":"W2N1","terrain":"PLAIN"}]}
+    ]}"#.replace("PLAIN", &"0".repeat(2500));
+    let opts = engine::loki::ImportOpts { seed: 1, profile: engine::policy::Profile::Private, now_ms: 1600000100000, nominal_tick_ms: 1000 };
+    let (mut w, _) = engine::loki::import(&db, &opts).unwrap();
+    let rt = new_runtime(config(256, 5000, Meter::Thread));
+    let mut run = Run::new(0, r#"
+        module.exports.loop = () => {
+            const n = H.natives, open = n.isAccessible('W2N1');
+            // Delay the first grid lookup until the room opens
+            H.log(JSON.stringify([open, n.roomStatus('W2N1') === undefined, open && n.gridData(-3, -2)]));
+        };"#);
+    run.vnow = opts.now_ms;
+    assert_eq!(rt.run_input(&w, run.input()).console_log, ["[false,false,false]"]);
+    run.vnow += 63000;
+    w.access = Arc::new(engine::world::AccessSnapshot::build(&w.meta, &w.rooms, run.vnow, w.access.version + 1));
+    assert_eq!(rt.run_input(&w, run.input()).console_log, ["[true,true,null]"]);
+    run.version += 1;
+    // All four edges have 50 plain tiles, packed six bits per edge
+    assert_eq!(rt.run_input(&w, run.input()).console_log, ["[true,true,13315250]"]);
+}
+
+#[test]
 fn natives_core_and_world() {
     let mut run = Run::new(15, r#"
         module.exports.loop = function () {
