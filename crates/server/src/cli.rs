@@ -370,7 +370,11 @@ impl CliHost for Host {
                 })
             }
             "openRoom" => {
-                let ts = arg(&args, 1).as_f64();
+                // A numeric string still delays access. Pass it through the same clock conversion as a number
+                let ts = match arg(&args, 1) {
+                    Json::Str(s) => Some(util::num::string_to_number(&s)).filter(|t| t.is_finite()),
+                    value => value.as_f64(),
+                };
                 self.run(move |w| Ok(if engine::mapgen::open_room(w, &room, ts) { r#"{"modified":1}"# } else { "{}" }.to_string()))
             }
             "closeRoom" => self.run(move |w| Ok(if engine::mapgen::close_room(w, &room) { r#"{"modified":1}"# } else { "{}" }.to_string())),
@@ -640,6 +644,15 @@ mod oracle {
         assert!(b.is_empty());
         assert_eq!(pcs("insert({_id:'ac',user:'2'})").0, ["ac", "aa", "ab"]);
         assert_eq!(pcs("removeWhere({user:'3'})").0, ["aa", "ab", "ac"]);
+        // W3N3 was reopened without a deadline above. A string deadline must delay access too
+        let room = view.meta.by_name("W3N3").unwrap() as usize;
+        assert!(engine::world::room_accessible(&view.rooms[room].info, view.vnow));
+        let later = engine::policy::real_now_ms("CLOCK-VIRTUAL") + 86_400_000;
+        let out = iso.eval(id, &format!("map.openRoom('W3N3', '{later}')"));
+        let after = published.get();
+        let info = &after.rooms[room].info;
+        assert!(!engine::world::room_accessible(info, after.vnow), "{out}");
+        assert!(engine::world::room_accessible(info, after.vnow + 172_800_000));
         let _ = std::fs::remove_dir_all(&data);
     }
 }
