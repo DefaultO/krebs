@@ -104,6 +104,7 @@
     }
 
     G._init = function (_natives) {
+        var stringValue = Function.call.bind(String.prototype.valueOf);
         natives = _natives;
         natives.globalRequire = globalRequire;
         webpackAmd = true;
@@ -378,6 +379,9 @@
             var out = run.applySync();
             natives.mark(3);
             var saved = out.memory.data;
+            // RawMemory.set accepts boxed strings. ExternalCopy drops their own methods and the storage
+            // RPC saves the primitive. Keep the box visible to RawMemory.get until the run ends
+            if (saved !== null && typeof saved === 'object') saved = stringValue(saved);
             if (typeof saved !== 'string') {
                 // a truthy RawMemory._parsed that JSON.stringify turns into undefined (toJSON returning nothing, a
                 // function): vanilla's run returns, then make.js:254-263 reads `runResult.memory.data.length` and
