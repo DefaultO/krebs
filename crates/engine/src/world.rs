@@ -691,16 +691,20 @@ pub struct MarketState {
     /// Per resource ordinal + "all", built lazily.
     orders_json: Vec<OnceLock<Arc<str>>>,
     history_json: Vec<OnceLock<Arc<str>>>,
-    /// Per-user transaction and order lists (data.js:138-139,227) and active orders by id, built on first use.
-    index: OnceLock<MarketIndex>,
+    /// Order writes and transaction writes invalidate different indexes
+    orders_index: OnceLock<OrderIndex>,
+    transactions_index: OnceLock<Arc<TransactionIndex>>,
+    inherited: Option<Arc<TransactionIndex>>,
 }
 
-/// Indices into `transactions` / `orders`, keyed by the string `sender`, `recipient` and `user` fields, and the
-/// `orders.all` entry of each id.
-#[derive(Default)]
-struct MarketIndex {
+struct TransactionIndex {
+    source: Arc<[DocRef]>,
     outgoing: HashMap<Arc<str>, Vec<u32>>,
     incoming: HashMap<Arc<str>, Vec<u32>>,
+}
+
+#[derive(Default)]
+struct OrderIndex {
     orders: HashMap<Arc<str>, Vec<u32>>,
     by_id: HashMap<Arc<str>, u32>,
 }
@@ -720,48 +724,68 @@ impl MarketState {
             resources,
             orders_json: (0..n).map(|_| OnceLock::new()).collect(),
             history_json: (0..n).map(|_| OnceLock::new()).collect(),
-            index: OnceLock::new(),
+            orders_index: OnceLock::new(),
+            transactions_index: OnceLock::new(),
+            inherited: None,
         }
+    }
+
+    /// Public slices can be replaced. Keep offsets only for the exact collection they index
+    pub(crate) fn reuse_transactions(&mut self, previous: &Self) {
+        let ready = previous.transactions_index.get().or(previous.inherited.as_ref());
+        self.inherited = ready.filter(|ix| Arc::ptr_eq(&ix.source, &self.transactions)).cloned();
     }
 
     /// `transactions.findEx({sender|recipient: user}, {sort: {time: -1}, limit: 100})` (data.js:138-139): the
     /// unindexed field scans in collection order, then Loki's stable `simplesort` by `time` descending.
     pub fn transactions_of(&self, user: &str, incoming: bool) -> impl Iterator<Item = &DocRef> + '_ {
-        let ix = self.index();
+        let ix = self.transactions_index.get_or_init(|| {
+            // The new snapshot may also have changed before its first read
+            if let Some(ix) = &self.inherited {
+                if Arc::ptr_eq(&self.transactions, &ix.source) {
+                    return ix.clone();
+                }
+            }
+            let mut ix = TransactionIndex { source: self.transactions.clone(), outgoing: HashMap::new(), incoming: HashMap::new() };
+            for (i, t) in self.transactions.iter().enumerate() {
+                Self::file_user(&mut ix.outgoing, t.obj.get(crate::atom!("sender")), i);
+                Self::file_user(&mut ix.incoming, t.obj.get(crate::atom!("recipient")), i);
+            }
+            let mut times = None;
+            for list in ix.outgoing.values_mut().chain(ix.incoming.values_mut()) {
+                if list.len() < 2 {
+                    continue;
+                }
+                let times = times.get_or_insert_with(|| self.transactions.iter().map(|t| t.obj.get(crate::atom!("time"))).collect::<Vec<_>>());
+                list.sort_by(|&a, &b| loki_cmp(times[b as usize], times[a as usize])); // stable: same-time rows keep collection order
+                list.truncate(TRANSACTIONS_PER_USER);
+            }
+            Arc::new(ix)
+        });
         let map = if incoming { &ix.incoming } else { &ix.outgoing };
         map.get(user).into_iter().flatten().map(|&i| &self.transactions[i as usize])
     }
 
     /// `market.orders.find({user})` (data.js:227): no index, collection order.
     pub fn orders_of(&self, user: &str) -> impl Iterator<Item = &DocRef> + '_ {
-        self.index().orders.get(user).into_iter().flatten().map(|&i| &self.orders[i as usize])
+        self.orders_index().orders.get(user).into_iter().flatten().map(|&i| &self.orders[i as usize])
     }
 
-    /// One pass per MarketState version instead of a scan per user per tick (O(users × transactions)) or per
-    /// `getOrderById` call.
-    fn index(&self) -> &MarketIndex {
-        self.index.get_or_init(|| {
-            let mut ix = MarketIndex::default();
-            // Loki `$eq` against the string user id is strict: only string fields can match.
-            let file = |map: &mut HashMap<Arc<str>, Vec<u32>>, v: Option<&Val>, i: usize| {
-                if let Some(Val::Str(u)) = v {
-                    map.entry(u.clone()).or_default().push(i as u32);
-                }
-            };
-            for (i, t) in self.transactions.iter().enumerate() {
-                file(&mut ix.outgoing, t.obj.get(crate::atom!("sender")), i);
-                file(&mut ix.incoming, t.obj.get(crate::atom!("recipient")), i);
-            }
+    // Loki `$eq` against the string user id is strict: only string fields can match.
+    fn file_user(map: &mut HashMap<Arc<str>, Vec<u32>>, v: Option<&Val>, i: usize) {
+        if let Some(Val::Str(u)) = v {
+            map.entry(u.clone()).or_default().push(i as u32);
+        }
+    }
+
+    fn orders_index(&self) -> &OrderIndex {
+        self.orders_index.get_or_init(|| {
+            let mut ix = OrderIndex::default();
             for (i, o) in self.orders.iter().enumerate() {
-                file(&mut ix.orders, o.obj.get(crate::atom!("user")), i);
+                Self::file_user(&mut ix.orders, o.obj.get(crate::atom!("user")), i);
                 if o.obj.get(crate::atom!("active")) == Some(&Val::Bool(true)) {
                     ix.by_id.insert(str_of(o.obj.get(crate::atom!("_id"))), i as u32); // the last one wins
                 }
-            }
-            let time = |i: &u32| self.transactions[*i as usize].obj.get(crate::atom!("time"));
-            for list in ix.outgoing.values_mut().chain(ix.incoming.values_mut()) {
-                list.sort_by(|a, b| loki_cmp(time(b), time(a))); // stable: same-time rows keep collection order
-                list.truncate(TRANSACTIONS_PER_USER);
             }
             ix
         })
@@ -821,7 +845,7 @@ impl MarketState {
 
     /// `runtimeData.market.orders.all[id]` (Game.market.getOrderById) as JSON.
     pub fn order_json(&self, id: &str) -> Option<String> {
-        let order = &self.orders[*self.index().by_id.get(id)? as usize];
+        let order = &self.orders[*self.orders_index().by_id.get(id)? as usize];
         let mut o = order.obj.clone();
         o.set(crate::atom!("id"), Val::Str(id.into()));
         o.remove(crate::atom!("_id"));
@@ -1469,6 +1493,55 @@ mod tests {
         assert_eq!(m.idx(RoomXY::new(100, 100)), None);
         assert_eq!(m.world_size, crate::common::calc_world_size(["W2N2", "E0S0", "E3N1"]) as u32);
         assert_eq!(RoomsMeta::new(vec![]).world_size, 0);
+    }
+
+    #[test]
+    fn order_writes_reuse_only_the_indexed_transactions() {
+        use crate::coll::{write, Write};
+
+        let mut w = World::new(1, clock(), policy::Compat::new(policy::Profile::Private), meta_of(&[]), TerrainStore::new(vec![]), vec![], vec![]);
+        let row = obj(&Json::parse(r#"{"_id":"t1","sender":"alice","recipient":"bob","time":1}"#).unwrap());
+        write(&mut w, "transactions", vec![Write::Insert(row)]).unwrap();
+        let before = w.market.clone();
+        assert_eq!(before.transactions_of("alice", false).count(), 1);
+        write(&mut w, "market.orders", vec![Write::Insert(Obj::new())]).unwrap();
+        let current = &w.market;
+        assert_eq!(current.transactions_of("bob", true).count(), 1);
+        assert!(Arc::ptr_eq(before.transactions_index.get().unwrap(), current.transactions_index.get().unwrap()));
+
+        Arc::get_mut(&mut w.market).unwrap().transactions = Arc::new([]);
+        write(&mut w, "market.orders", vec![Write::Insert(Obj::new())]).unwrap();
+        assert_eq!(w.market.transactions_of("bob", true).count(), 0);
+        assert_eq!(before.transactions_of("alice", false).count(), 1);
+
+        let mut next = MarketState::empty();
+        next.transactions = before.transactions.clone();
+        next.reuse_transactions(&before);
+        next.transactions = Arc::new([]);
+        assert_eq!(next.transactions_of("alice", false).count(), 0);
+    }
+
+    #[test]
+    fn transactions_keep_ties_and_cap_each_direction_after_sorting() {
+        let mut rows = Vec::new();
+        for i in 0..206 {
+            let mut row = Obj::new();
+            let (sender, recipient) = if i % 2 == 0 { ("1", "2") } else { ("2", "1") };
+            row.set(crate::atom!("sender"), Val::Str(sender.into()));
+            row.set(crate::atom!("recipient"), Val::Str(recipient.into()));
+            let time = match i {
+                202.. => Val::Str("10".into()),
+                _ if i % 4 < 2 => Val::Num(7.0),
+                _ => Val::Str("7".into()),
+            };
+            row.set(crate::atom!("time"), time);
+            rows.push(Doc::new(i, row));
+        }
+        let mut market = MarketState::empty();
+        market.transactions = rows.into();
+        let list = |incoming| market.transactions_of("1", incoming).map(|d| d.seq).collect::<Vec<_>>();
+        assert_eq!(list(false), [202, 204].into_iter().chain((0..196).step_by(2)).collect::<Vec<_>>());
+        assert_eq!(list(true), [203, 205].into_iter().chain((1..197).step_by(2)).collect::<Vec<_>>());
     }
 
     #[test]
