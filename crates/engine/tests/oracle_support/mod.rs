@@ -192,6 +192,8 @@ pub fn fuzz(kind: &str, script: &str, replay: impl Fn(&Case) -> Verdict) {
     let strict = env_flag("CHITIN_ORACLE_STRICT");
     let seed = std::env::var("CHITIN_ORACLE_SEED").unwrap_or_else(|_| "1".into());
     let n = std::env::var("CHITIN_ORACLE_N").unwrap_or_else(|_| "200".into());
+    let expected = n.parse::<usize>().expect("CHITIN_ORACLE_N must be a positive integer");
+    assert!(expected > 0, "CHITIN_ORACLE_N must be positive");
     let out = std::process::Command::new(node())
         .current_dir(manifest().join("../.."))
         .args([&format!("tools/oracle/{script}"), "fuzz", &seed, &n, kind])
@@ -199,10 +201,12 @@ pub fn fuzz(kind: &str, script: &str, replay: impl Fn(&Case) -> Verdict) {
         .output()
         .expect("spawn node (set CHITIN_NODE to node 22)");
     assert!(out.status.success(), "oracle fuzz run failed");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), expected, "{kind} fuzz seed {seed}: wrong oracle case count");
     let mirrors = mirrors();
     let (mut pass, mut pending_n, mut written) = (0, 0, Vec::new());
     let mut skipped: std::collections::BTreeMap<String, usize> = Default::default();
-    for line in String::from_utf8(out.stdout).unwrap().lines() {
+    for line in stdout.lines() {
         let c = case("fuzz", &Json::parse(line).unwrap()).expect("fuzz line without scenario/result");
         if !strict && !pending(&c, &mirrors).is_empty() {
             pending_n += 1;

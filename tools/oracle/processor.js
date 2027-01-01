@@ -208,7 +208,7 @@ async function cli() {
       write({ name: j.name, result: await run(s) });
     }
   }
-  process.exit(0); // processor.js keeps an interval alive
+  process.stdout.once('finish', () => process.exit(0)).end(); // processor.js keeps an interval alive
 }
 
 function main() {
