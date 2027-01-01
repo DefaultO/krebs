@@ -1,8 +1,8 @@
 //! `chitin bench`: N bot players on a generated world, run headless on the real runtime and processor, with
 //! the tick stages timed (§2.9 targets). Bots are placed as `bots.spawn` places them (CLI-BOTS-SPAWN): a user, a
 //! code branch, Memory `{}`, a spawn near the controller, the controller claimed at level 1, the room active.
-//!   chitin bench [--bots N] [--world WxH] [--ticks T] [--warmup W] [--bot main.js|dir] [--runner-threads N]
-//!                [--max-memory-mb M] [--mods a,b] [--scenario file.json [--tile N] | --load dir] [--save dir]
+//!   chitin bench [--bots N] [--world WxH] [--ticks T] [--warmup W] [--runner-threads N]
+//!                [--max-memory-mb M] [--mods a,b] [--bot main.js|dir | --scenario file.json [--tile N] | --load dir] [--save dir]
 //!                [--console] [--p3-repeat N] [--report-every N] [--save-every N]
 //! `--scenario` runs a screeps-sim scenario (its rooms, players and their bots) instead of generated bot rooms,
 //! `--tile N` N copies of it side by side (capacity, ARCHITECTURE.md §2.9); `--console` prints every run's console
