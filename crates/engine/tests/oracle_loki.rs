@@ -46,6 +46,44 @@ use engine::world::{CodeState, Inbox, MarketState, UserState};
 use std::sync::Arc;
 use util::jsstr::JsStr;
 
+#[test]
+fn flag_batches_follow_pending_writes() {
+    use engine::coll::{write, Write};
+
+    let db = r#"{"collections":[
+        {"name":"users","data":[{"_id":"u1"},{"_id":"u2"},{"_id":"u3"}]},
+        {"name":"rooms","data":[{"_id":"W1N1"},{"_id":"W2N1"}]},
+        {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"},{"room":"W2N1","terrain":"PLAIN"}]}
+    ]}"#.replace("PLAIN", &"0".repeat(2500));
+    let (mut w, _) = import(&db, &opts()).unwrap();
+    let a = obj(r#"{"_id":"a","room":"W1N1","user":"u1","data":"A~1~1~5~5"}"#);
+    let b = obj(r#"{"_id":"b","room":"W1N1","user":"u2","data":"B~1~1~6~6"}"#);
+    let c = obj(r#"{"_id":"c","room":"W1N1","user":"u3","data":"C~1~1~7~7"}"#);
+    let moved = obj(r#"{"_id":"a","room":"W2N1","user":"u1","data":"A~1~1~5~5"}"#);
+    let remove = |id: &str| Write::Remove(id.into());
+
+    // removeWhere sends all matching ids in one batch
+    write(&mut w, "rooms.flags", vec![Write::Insert(a.clone()), Write::Insert(b), Write::Insert(c.clone())]).unwrap();
+    write(&mut w, "rooms.flags", vec![remove("a"), remove("b")]).unwrap();
+    assert_eq!(w.rooms[0].flags.as_ref(), &[Arc::new(c)]);
+    assert!(w.index.flag_rooms(0).next().is_none());
+    assert!(w.index.flag_rooms(1).next().is_none());
+    assert_eq!(w.index.flag_rooms(2).collect::<Vec<_>>(), [0]);
+
+    write(&mut w, "rooms.flags", vec![remove("c"), remove("c")]).unwrap();
+    assert!(w.rooms[0].flags.is_empty());
+    assert!(w.index.flag_rooms(2).next().is_none());
+
+    write(&mut w, "rooms.flags", vec![Write::Insert(a.clone()), Write::Replace("a".into(), moved.clone())]).unwrap();
+    assert!(w.rooms[0].flags.is_empty());
+    assert_eq!(w.rooms[1].flags.as_ref(), &[Arc::new(moved)]);
+    assert_eq!(w.index.flag_rooms(0).collect::<Vec<_>>(), [1]);
+
+    write(&mut w, "rooms.flags", vec![Write::Replace("a".into(), a), remove("a")]).unwrap();
+    assert!(w.rooms.iter().all(|r| r.flags.is_empty()));
+    assert!(w.index.flag_rooms(0).next().is_none());
+}
+
 fn obj(text: &str) -> Obj {
     match Val::from_json(&Json::parse(text).unwrap()) {
         Val::Obj(o) => o,
