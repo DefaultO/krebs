@@ -257,6 +257,31 @@ fn a_setter_added_in_the_loop_never_sees_a_raw_doc() {
     assert_eq!(lines, PROTO_SETTER_IN_LOOP, "{lines:?}");
 }
 
+/// Game setup still writes each raw object once to objectsByRoom, after the driver's copy
+#[test]
+fn inherited_setters_see_game_setup_but_not_input_maps() {
+    let bot = r#"
+        const writes = [0, 0, 0];
+        module.exports.loop = () => {
+            if (Game.time === 1000) {
+                const room = Game.rooms.W1N1;
+                [room.name, Game.creeps.Mine.id, room.find(FIND_SOURCES)[0].id].forEach((key, i) => {
+                    Object.defineProperty(Object.prototype, key, {configurable: true, set(value) {
+                        Object.defineProperty(this, key, {value, writable: true, enumerable: true, configurable: true});
+                        if (value && value._id === key) {
+                            writes[i]++;
+                            if (value.type === 'creep') value.name += 'X';
+                        }
+                    }});
+                });
+            } else console.log('probe', ...writes, Object.keys(Game.creeps).includes('MineX'));
+        };
+    "#;
+    let (off, on) = on_the_world("input-maps", bot, &[], 2);
+    assert_eq!(off, ["0 1 1 true"]);
+    assert_eq!(on, off);
+}
+
 #[test]
 fn a_replaced_proxy_gets_a_handler_per_store() {
     let lines = probes_both("proxy", include_str!("fixtures/setup/proxy_replaced.js"), 9);

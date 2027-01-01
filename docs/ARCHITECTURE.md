@@ -554,10 +554,12 @@ constructor. What is left in the engine's share is mostly V8 C++ that vanilla's 
 `jsonParse(plans)` 4.0 %, `Object.defineProperty` in RoomPosition 3.9 %, `JSON.stringify` in `addVisual` 3.7 %,
 `JSON.stringify(Memory)` 2.2 %, `Object.defineProperties` in Store 1.8 %.
 
-Open, older than this work, from an accessor on `Object.prototype` named after an object's id or type: `__tick` fills
-`roomObjects` and `userObjects` by assignment where vanilla's ExternalCopy defines them, so such a setter sees raw docs;
-Game setup keeps `register._objects[i]` in a local where vanilla reads it back; and vanilla's per-type counter `c`, dropped
-here, is a table such an accessor would see.
+When doc reuse is off, `__tick` fills the input maps before giving them `Object.prototype`. This keeps inherited setters
+out of the driver's copy. Game setup still writes raw docs to `objectsByRoom` as in vanilla.
+
+Open, older than this work, from an accessor on `Object.prototype` named after an object's id or type. Game setup keeps
+`register._objects[i]` in a local where vanilla reads it back. Vanilla's per-type counter `c`, dropped here, is another
+table such an accessor would see.
 
 **The runner's own stages on a late one-bot world** (2026-11-13). A world from a bot test farm: one bot with 11 rooms and
 about 545 creeps on 121 rooms, 53 rooms processed a tick, 38 rooms and 3,900 docs in its sight, the fixed meter, fast V8,
