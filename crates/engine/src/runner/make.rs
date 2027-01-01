@@ -25,7 +25,7 @@ use crate::intents::{RoomIntents, UserRoomIntents};
 use crate::live::{self, V};
 use crate::policy;
 use crate::world::{GlobalIntentsDoc, Inbox, RoomIdx, UserIdx, UserState, World};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// make.js:69 (RUN-SKIP).
@@ -110,17 +110,23 @@ fn save_run_at(w: &mut World, mut outs: Vec<RunOutput>, now: f64) -> Saved {
         }
     }
     outs.sort_by_key(|o| o.user);
+    let mut names = ExactNames::default();
     for o in outs {
-        save_one(w, o, &mut s, now);
+        save_one(w, o, &mut s, now, &mut names);
     }
     s
 }
 
-fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64) {
+#[derive(Default)]
+struct ExactNames {
+    scanned: bool,
+    index: Option<HashMap<Arc<str>, UserIdx>>,
+}
+
+fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64, names: &mut ExactNames) {
     let u = o.user;
     let max = w.config.cpu_max_per_tick as f64;
     let bucket_size = w.config.cpu_bucket_size as f64;
-    let fix_seg0 = w.compat.fix("ID-FOREIGN-SEG0");
     let npc = matches!(w.users[u as usize].id.as_str(), "2" | "3");
     match o.status {
         RunStatus::Deactivated => {
@@ -155,7 +161,7 @@ fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64) {
                 PreRun::Run(_) => {}
             }
         }
-        RunStatus::Done | RunStatus::PartialError => bill(w, &o, s, max, bucket_size, fix_seg0),
+        RunStatus::Done | RunStatus::PartialError => bill(w, &o, s, max, bucket_size, names),
         RunStatus::TotalError | RunStatus::Reset(_) => {}
     }
     if matches!(o.status, RunStatus::Reset(super::ResetReason::HardTimeout)) {
@@ -242,7 +248,7 @@ fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64) {
 }
 
 /// make.js:192-273: billing `$set`, segment settings, public segments, visuals, cpu stats.
-fn bill(w: &mut World, o: &RunOutput, s: &mut Saved, max: f64, bucket_size: f64, fix_seg0: bool) {
+fn bill(w: &mut World, o: &RunOutput, s: &mut Saved, max: f64, bucket_size: f64, names: &mut ExactNames) {
     let u = o.user;
     let count = o.intents.as_ref().map_or(0, |i| i.count);
     let cpu_used = (o.used_clean_ms + 0.2 * count as f64).ceil();
@@ -270,7 +276,7 @@ fn bill(w: &mut World, o: &RunOutput, s: &mut Saved, max: f64, bucket_size: f64,
         put(doc, atom!("cpuAvailable"), &V::Num(avail));
     }
     if let Some(afs) = seg("activeForeignSegment") {
-        active_foreign_segment(w, u, afs, fix_seg0);
+        active_foreign_segment(w, u, afs, names);
     }
     if let Some(p) = seg("publicSegments") {
         if live::truthy(&live::from_val(&p)) {
@@ -285,8 +291,29 @@ fn bill(w: &mut World, o: &RunOutput, s: &mut Saved, max: f64, bucket_size: f64,
     s.cpu.push((u, used, mem.min(CPU_ERROR as usize - 1) as u32));
 }
 
+fn foreign_user(w: &World, n: &str, names: &mut ExactNames) -> Option<UserIdx> {
+    // The shipped lazy username index returns the first exact match. Avoid indexing for a single lookup
+    if !names.scanned {
+        names.scanned = true;
+        return w.users.iter().position(|u| {
+            u.doc.get(atom!("username")).and_then(Val::as_str) == Some(n) && !crate::loki::is_removed_user(u)
+        }).map(|i| i as UserIdx);
+    }
+    let exact = names.index.get_or_insert_with(|| {
+        let mut index = HashMap::with_capacity(w.users.len());
+        for (i, user) in w.users.iter().enumerate().filter(|(_, u)| !crate::loki::is_removed_user(u)) {
+            if let Some(Val::Str(name)) = user.doc.get(atom!("username")) {
+                index.entry(name.clone()).or_insert(i as UserIdx);
+            }
+        }
+        index
+    });
+    exact.get(n).copied()
+}
+
 /// make.js:216-247.
-fn active_foreign_segment(w: &mut World, u: UserIdx, afs: Val, fix_seg0: bool) {
+fn active_foreign_segment(w: &mut World, u: UserIdx, afs: Val, names: &mut ExactNames) {
+    let fix_seg0 = w.compat.fix("ID-FOREIGN-SEG0");
     let set = |v: Option<&Val>| match v {
         None => false,
         Some(x) if fix_seg0 => !matches!(x, Val::Null), // ID-FOREIGN-SEG0 fixed: 0 is an id
@@ -316,11 +343,8 @@ fn active_foreign_segment(w: &mut World, u: UserIdx, afs: Val, fix_seg0: bool) {
     // db.users.findOne({username}), then $set in `finally` even when the lookup threw. The query crosses the
     // storage RPC as JSON, so an undefined username is `{}`: the first users doc. Otherwise Loki $eq (exact).
     let target = match name.as_ref() {
-        None => (!w.users.is_empty()).then_some(0),
-        Some(n) => n.as_str().and_then(|n| {
-            let t = *w.usernames.get(n.to_lowercase().as_str())?;
-            (w.users[t as usize].doc.get(atom!("username")).and_then(Val::as_str) == Some(n)).then_some(t)
-        }),
+        None => w.users.iter().position(|user| !crate::loki::is_removed_user(user)).map(|i| i as UserIdx),
+        Some(n) => n.as_str().and_then(|n| foreign_user(w, n, names)),
     };
     if let Some(t) = target {
         let td = &w.users[t as usize];
@@ -658,7 +682,6 @@ mod tests {
     use crate::policy::{Compat, Profile, VClock};
     use crate::room_name::RoomXY;
     use crate::world::*;
-    use std::collections::HashMap;
     use util::jsstr::JsStr;
     use util::json::Json;
 
@@ -921,11 +944,79 @@ mod tests {
             disabled_cronjobs: Vec::new(),
         });
         w.access = Arc::new(AccessSnapshot { version: 0, accessible: Vec::new(), status: HashMap::new() });
-        // usernameLower is not in the fixture docs: index by the lowercased username as before.
-        w.usernames = Arc::new(w.users.iter().enumerate().filter_map(|(i, u)| Some((u.doc.get(crate::atom!("username"))?.as_str()?.to_lowercase().into(), i as UserIdx))).collect());
         w.index.presence = (0..w.users.len()).map(|_| Arc::new(BTreeMap::from([(0, Presence { objects: 1, ..Default::default() })]))).collect();
         w.next_seq = 0;
         w
+    }
+
+    #[test]
+    fn foreign_segment_uses_exact_username_after_import() {
+        use crate::coll::{write, Write};
+        use crate::loki::{import, ImportOpts};
+        use crate::runner::data::build_input;
+
+        let db = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{
+                "memorySegments:u2":{"7":"seven"},"publicMemorySegments:u2":"7",
+                "memorySegments:u3":{"7":"other"},"publicMemorySegments:u3":"7",
+                "memorySegments:u4":{"7":"stale"},"publicMemorySegments:u4":"7"
+            }}]},
+            {"name":"users","data":[
+                {"_id":"u1","username":"Alice","active":1,"cpu":50,"cpuAvailable":100},
+                {"_id":"u2","username":"Other","defaultPublicSegment":7},
+                {"_id":"u3","username":"other","usernameLower":"other","defaultPublicSegment":7},
+                {"_id":"u4","username":"\u00c9ve","usernameLower":"old","defaultPublicSegment":7},
+                {"_id":"u5","username":"other","usernameLower":"other","defaultPublicSegment":7}
+            ]},
+            {"name":"rooms","data":[{"_id":"W1N1","status":"normal"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[{"_id":"a","room":"W1N1","type":"spawn","user":"u1","x":10,"y":10}]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let opts = ImportOpts { seed: 7, profile: Profile::Private, now_ms: 1000, nominal_tick_ms: 1000 };
+        let (mut base, _) = import(&db, &opts).unwrap();
+        for (name, removed, expected) in [
+            ("Other", false, Some("seven")),
+            ("other", false, Some("other")),
+            ("OTHER", false, None),
+            ("\u{c9}ve", false, Some("stale")),
+            ("old", false, None),
+            ("Other", true, None),
+        ] {
+            let mut w = base.fork();
+            if removed {
+                write(&mut w, "users", vec![Write::Remove("u2".into())]).unwrap();
+            }
+            let job = users_to_run(&w, w.time).0.remove(0);
+            assert!(build_input(&w, &job).foreign_segment.is_none());
+            let request = Json::parse(&format!(r#"{{"activeForeignSegment":{{"username":"{name}"}}}}"#)).unwrap();
+            save_run(&mut w, vec![output(job.user, &request, None)]);
+            let selected = w.users[0].doc.get(atom!("activeForeignSegment")).and_then(Val::as_obj).unwrap();
+            assert_eq!(selected.get(atom!("user_id")).is_some(), expected.is_some());
+            w.time += 1;
+            let segment = build_input(&w, &job).foreign_segment;
+            assert_eq!(segment.map(|(n, id, s)| (n, id, s.to_string_lossy())), expected.map(|s| (name.into(), 7, s.to_string())));
+        }
+
+        // A scan and subsequent indexed lookups must all select the first live exact duplicate
+        let request = Json::parse(r#"{"activeForeignSegment":{"username":"other"}}"#).unwrap();
+        for (removed, expected) in [(false, "u3"), (true, "u5")] {
+            let mut w = base.fork();
+            if removed {
+                write(&mut w, "users", vec![Write::Remove("u3".into())]).unwrap();
+            }
+            save_run(&mut w, [0, 1, 3].map(|i| output(i, &request, None)).into());
+            for i in [0, 1, 3] {
+                let selected = w.users[i].doc.get(atom!("activeForeignSegment")).and_then(Val::as_obj).unwrap();
+                assert_eq!(selected.get(atom!("user_id")).and_then(Val::as_str), Some(expected));
+            }
+        }
+
+        // An undefined username becomes an empty query on the storage RPC
+        write(&mut base, "users", vec![Write::Remove("u1".into())]).unwrap();
+        let request = Json::parse(r#"{"activeForeignSegment":{"id":7}}"#).unwrap();
+        save_run(&mut base, vec![output(2, &request, None)]);
+        let selected = base.users[2].doc.get(atom!("activeForeignSegment")).and_then(Val::as_obj).unwrap();
+        assert_eq!(selected.get(atom!("user_id")).and_then(Val::as_str), Some("u2"));
     }
 
     fn lines() -> impl Iterator<Item = Json> {
