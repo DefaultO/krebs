@@ -46,6 +46,44 @@ use engine::world::{CodeState, Inbox, MarketState, UserState};
 use std::sync::Arc;
 use util::jsstr::JsStr;
 
+#[test]
+fn flag_batches_follow_pending_writes() {
+    use engine::coll::{write, Write};
+
+    let db = r#"{"collections":[
+        {"name":"users","data":[{"_id":"u1"},{"_id":"u2"},{"_id":"u3"}]},
+        {"name":"rooms","data":[{"_id":"W1N1"},{"_id":"W2N1"}]},
+        {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"},{"room":"W2N1","terrain":"PLAIN"}]}
+    ]}"#.replace("PLAIN", &"0".repeat(2500));
+    let (mut w, _) = import(&db, &opts()).unwrap();
+    let a = obj(r#"{"_id":"a","room":"W1N1","user":"u1","data":"A~1~1~5~5"}"#);
+    let b = obj(r#"{"_id":"b","room":"W1N1","user":"u2","data":"B~1~1~6~6"}"#);
+    let c = obj(r#"{"_id":"c","room":"W1N1","user":"u3","data":"C~1~1~7~7"}"#);
+    let moved = obj(r#"{"_id":"a","room":"W2N1","user":"u1","data":"A~1~1~5~5"}"#);
+    let remove = |id: &str| Write::Remove(id.into());
+
+    // removeWhere sends all matching ids in one batch
+    write(&mut w, "rooms.flags", vec![Write::Insert(a.clone()), Write::Insert(b), Write::Insert(c.clone())]).unwrap();
+    write(&mut w, "rooms.flags", vec![remove("a"), remove("b")]).unwrap();
+    assert_eq!(w.rooms[0].flags.as_ref(), &[Arc::new(c)]);
+    assert!(w.index.flag_rooms(0).next().is_none());
+    assert!(w.index.flag_rooms(1).next().is_none());
+    assert_eq!(w.index.flag_rooms(2).collect::<Vec<_>>(), [0]);
+
+    write(&mut w, "rooms.flags", vec![remove("c"), remove("c")]).unwrap();
+    assert!(w.rooms[0].flags.is_empty());
+    assert!(w.index.flag_rooms(2).next().is_none());
+
+    write(&mut w, "rooms.flags", vec![Write::Insert(a.clone()), Write::Replace("a".into(), moved.clone())]).unwrap();
+    assert!(w.rooms[0].flags.is_empty());
+    assert_eq!(w.rooms[1].flags.as_ref(), &[Arc::new(moved)]);
+    assert_eq!(w.index.flag_rooms(0).collect::<Vec<_>>(), [1]);
+
+    write(&mut w, "rooms.flags", vec![Write::Replace("a".into(), a), remove("a")]).unwrap();
+    assert!(w.rooms.iter().all(|r| r.flags.is_empty()));
+    assert!(w.index.flag_rooms(0).next().is_none());
+}
+
 fn obj(text: &str) -> Obj {
     match Val::from_json(&Json::parse(text).unwrap()) {
         Val::Obj(o) => o,
@@ -146,6 +184,37 @@ fn storage_reserves_only_inserted_ids_and_preserves_gaps() {
         assert_eq!(stored.id(), id);
     }
     assert_eq!(w.ids.next(), ids.next());
+}
+
+#[test]
+fn room_access_starts_at_the_imported_tick() {
+    use engine::world::RoomStatus;
+
+    let db = r#"{"collections":[
+        {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":47}}]},
+        {"name":"rooms","data":[
+            {"_id":"W0N0","status":"normal","openTime":99999,"novice":99999},
+            {"_id":"W1N0","status":"normal","openTime":100000},
+            {"_id":"W2N0","status":"normal","openTime":100001}
+        ]},
+        {"name":"rooms.terrain","data":[
+            {"room":"W0N0","terrain":"PLAIN"},{"room":"W1N0","terrain":"PLAIN"},{"room":"W2N0","terrain":"PLAIN"}
+        ]}
+    ]}"#.replace("PLAIN", &"0".repeat(2500));
+    let (mut w, _) = import(&db, &ImportOpts { now_ms: 100000, ..opts() }).unwrap();
+    // The driver uses < for access and > for the closed-room list
+    assert!(w.access.is_accessible(0));
+    assert!(!w.access.is_accessible(1));
+    assert!(!w.access.is_accessible(2));
+    assert_eq!(w.access.status.len(), 1);
+    assert_eq!(w.access.status[&2], (RoomStatus::Closed, Some(100001)));
+
+    // The checkpoint's clock is now anchored one tick before the saved time
+    w.time += 1;
+    let (resumed, _) = import(&export(&w.view(), Profile::Mmo), &opts()).unwrap();
+    assert_eq!(resumed.clock.at(resumed.time), 101000);
+    assert!((0..3).all(|r| resumed.access.is_accessible(r)));
+    assert!(resumed.access.status.is_empty());
 }
 
 /// A generated world with a user carrying every per-user piece, flags, event logs, market docs and an active set:

@@ -1134,11 +1134,15 @@ impl World {
     /// vclock(0), and the derived maps rebuilt (`reindex`). Every field stays public for loaders to adjust
     /// (then `reindex` again if users or rooms changed).
     pub fn new(seed: u64, clock: VClock, compat: policy::Compat, meta: RoomsMeta, terrain: TerrainStore, rooms: Vec<Arc<RoomSnapshot>>, users: Vec<Arc<UserState>>) -> World {
+        Self::new_at(0, seed, clock, compat, meta, terrain, rooms, users)
+    }
+
+    pub(crate) fn new_at(time: u64, seed: u64, clock: VClock, compat: policy::Compat, meta: RoomsMeta, terrain: TerrainStore, rooms: Vec<Arc<RoomSnapshot>>, users: Vec<Arc<UserState>>) -> World {
         let docs = rooms.iter().flat_map(|r| r.objects.iter()).chain(users.iter().flat_map(|u| u.power_creeps.iter()));
         let next_seq = docs.map(|d| d.seq + 1).chain(users.iter().map(|u| u.seq + 1)).max().unwrap_or(1);
-        let access = AccessSnapshot::build(&meta, &rooms, clock.at(0), 0);
+        let access = AccessSnapshot::build(&meta, &rooms, clock.at(time), 0);
         let mut w = World {
-            time: 0,
+            time,
             seed,
             clock,
             ids: ids::IdGen::new(seed, compat.profile),
