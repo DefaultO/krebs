@@ -57,57 +57,70 @@ fn clone_user(u: &UserState) -> UserState {
 
 /// Applies `writes` to collection `coll`; returns the inserted docs (with `_id`), as Loki's insert does.
 pub fn write(w: &mut World, coll: &str, writes: Vec<Write>) -> Result<Vec<Obj>, String> {
-    let mut inserted = Vec::new();
-    let mut ops = Vec::new();
+    let mut ops = Vec::with_capacity(writes.len());
     for wr in writes {
         ops.push(match wr {
             Write::Replace(id, doc) => DbOp::Replace(Id::new(&id).ok_or("bad _id")?, doc),
             Write::Remove(id) => DbOp::Remove(Id::new(&id).ok_or("bad _id")?),
-            Write::Insert(mut doc) => {
-                ensure_id(w, &mut doc);
-                inserted.push(doc.clone());
-                DbOp::Insert(doc)
-            }
+            Write::Insert(doc) => DbOp::Insert(doc),
         });
     }
-    let read_only = |c: &str| Err(format!("collection {c} is read-only in Krebs"));
     let mut g = Ops::default();
-    match coll {
+    let target = match coll {
         "rooms.objects" => {
             if let Some(DbOp::Insert(d)) = ops.iter().find(|op| matches!(op, DbOp::Insert(d) if str_of(d, "room").and_then(|n| exact_room(w, n)).is_none())) {
                 return Err(format!("rooms.objects: no room {:?}", str_of(d, "room").unwrap_or("undefined")));
             }
-            g.objects = ops;
+            Some(&mut g.objects)
         }
         "rooms" => {
             if ops.iter().any(|op| !matches!(op, DbOp::Replace(..))) {
                 return Err("rooms are created and removed with map.generateRoom / map.removeRoom".into());
             }
-            g.rooms = ops;
             // a status or openTime may have changed: TICK-ACCESSIBLE recomputes at its next run
             env_mut(w).status_dirty = true;
+            Some(&mut g.rooms)
         }
-        "market.orders" => g.market_orders = ops,
-        "market.stats" => g.market_stats = ops,
-        "transactions" => g.transactions = ops,
-        "users.money" => g.users_money = ops,
-        "users.resources" => g.users_resources = ops,
-        "users.power_creeps" => g.users_power_creeps = ops,
-        "users" => {
-            users(w, ops);
-            return Ok(inserted);
+        "market.orders" => Some(&mut g.market_orders),
+        "market.stats" => Some(&mut g.market_stats),
+        "transactions" => Some(&mut g.transactions),
+        "users.money" => Some(&mut g.users_money),
+        "users.resources" => Some(&mut g.users_resources),
+        "users.power_creeps" => Some(&mut g.users_power_creeps),
+        "users" | "users.code" | "users.console" | "users.notifications" | "users.messages" | "rooms.flags" => None,
+        _ => return Err(format!("collection {coll} is read-only in Krebs")),
+    };
+
+    // A copied document can carry the very next id of a world with the same seed.
+    // Reserve accepted ids before generating any, even when the copied row comes last
+    for op in &ops {
+        let DbOp::Insert(doc) = op else { continue };
+        let Some(id) = id_of(doc) else { continue };
+        match coll {
+            "users" if w.user_ids.contains_key(&id) => continue,
+            "users.code" | "users.console" | "users.notifications" | "users.messages" if user_of(w, doc).is_none() => continue,
+            "users.power_creeps" if str_of(doc, "user").and_then(Id::new).and_then(|id| w.user_ids.get(&id)).is_none() => continue,
+            "rooms.flags" if str_of(doc, "room").and_then(|n| exact_room(w, n)).is_none() => continue,
+            _ => w.ids.mark_imported(id),
         }
-        "users.code" | "users.console" | "users.notifications" | "users.messages" => {
-            per_user(w, coll, ops);
-            return Ok(inserted);
-        }
-        "rooms.flags" => {
-            flags(w, ops);
-            return Ok(inserted);
-        }
-        _ => return read_only(coll),
     }
-    apply(w, g);
+    let mut inserted = Vec::new();
+    for op in &mut ops {
+        if let DbOp::Insert(doc) = op {
+            ensure_id(w, doc);
+            inserted.push(doc.clone());
+        }
+    }
+    if let Some(dest) = target {
+        *dest = ops;
+        apply(w, g);
+    } else {
+        match coll {
+            "users" => users(w, ops),
+            "rooms.flags" => flags(w, ops),
+            _ => per_user(w, coll, ops),
+        }
+    }
     Ok(inserted)
 }
 
