@@ -157,6 +157,9 @@ impl CliHost for Host {
     fn write(&self, coll: &str, writes: &str) -> Result<String, String> {
         let parsed = Json::parse(writes).map_err(|e| e.to_string())?;
         let mut list = Vec::new();
+        let rebuild = coll == "users.power_creeps" && parsed.as_array().is_some_and(|a| {
+            a.is_empty() || matches!(a[0].get("removeWhere"), Some(Json::Bool(true)))
+        });
         for w in parsed.as_array().map_or(&[][..], |a| a.as_slice()) {
             // The host's own input: a new field must not be lost because players spent the names `from_json` allows.
             let doc = || match w.get("doc").map(Val::from_trusted_json) {
@@ -171,7 +174,13 @@ impl CliHost for Host {
             });
         }
         let coll = coll.to_string();
-        let inserted = self.run(move |w| engine::coll::write(w, &coll, list))?;
+        let inserted = self.run(move |w| {
+            let inserted = engine::coll::write(w, &coll, list)?;
+            if rebuild {
+                engine::coll::rebuild_power_creep_index(w);
+            }
+            Ok(inserted)
+        })?;
         Ok(Json::Arr(inserted.into_iter().map(|o| Val::Obj(o).to_json()).collect()).stringify())
     }
 
@@ -610,6 +619,27 @@ mod oracle {
         for (k, v) in env_want.iter() {
             assert_eq!(host_env.get(k).map(Json::stringify), Some(v.stringify()), "env {k}");
         }
+        // A bulk remove keeps the other user's order. removeWhere rebuilds it even without matches
+        let pcs = |request: &str| {
+            let result = iso.eval(id, &format!("storage.db['users.power_creeps'].{request}"));
+            let v = published.get();
+            let rows = |uid: &str| {
+                let user = v.users.iter().find(|u| u.id.as_str() == uid).unwrap();
+                user.power_creeps.iter().map(|d| d.id().as_str().to_owned()).collect::<Vec<_>>()
+            };
+            (rows("2"), rows("3"), result)
+        };
+        let (a, b, log) = pcs("insert([{_id:'aa',user:'2'},{_id:'ab',user:'2'},{_id:'ba',user:'3'},{_id:'bb',user:'3'}])");
+        assert_eq!(a, ["ab", "aa"], "{log}");
+        assert_eq!(b, ["bb", "ba"]);
+        let (a, b, log) = pcs("bulk([{op:'remove',id:'bb'}])");
+        assert_eq!(a, ["ab", "aa"], "{log}");
+        assert_eq!(b, ["ba"]);
+        let (a, b, log) = pcs("removeWhere({_id:'ba'})");
+        assert_eq!(a, ["aa", "ab"], "{log}");
+        assert!(b.is_empty());
+        assert_eq!(pcs("insert({_id:'ac',user:'2'})").0, ["ac", "aa", "ab"]);
+        assert_eq!(pcs("removeWhere({user:'3'})").0, ["aa", "ab", "ac"]);
         let _ = std::fs::remove_dir_all(&data);
     }
 }

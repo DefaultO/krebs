@@ -47,7 +47,7 @@ fn ensure_id(w: &mut World, o: &mut Obj) -> Id {
     }
 }
 
-fn user_of(w: &World, o: &Obj) -> Option<UserIdx> {
+pub(crate) fn user_of(w: &World, o: &Obj) -> Option<UserIdx> {
     str_of(o, "user").and_then(Id::new).and_then(|id| w.user_ids.get(&id).copied()).filter(|&u| !is_removed_user(&w.users[u as usize]))
 }
 
@@ -286,6 +286,17 @@ fn flags(w: &mut World, ops: Vec<DbOp>) {
         let prev = &w.rooms[r];
         let next = RoomSnapshot::from_docs(prev.info.clone(), prev.objects.to_vec(), docs.into(), prev.event_log.clone(), prev.map_view.clone(), prev.processed_at, &user_ids);
         w.set_room(r as u32, Arc::new(next));
+    }
+}
+
+/// Loki removeWhere rebuilds the whole user index, even when no power creep matches
+pub fn rebuild_power_creep_index(w: &mut World) {
+    for user in &mut w.users {
+        if !user.power_creeps.is_sorted_by_key(|d| d.seq) {
+            let mut next = clone_user(user);
+            Arc::make_mut(&mut next.power_creeps).sort_by_key(|d| d.seq);
+            *user = Arc::new(next);
+        }
     }
 }
 

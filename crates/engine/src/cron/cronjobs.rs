@@ -634,6 +634,7 @@ fn delete_power_creeps(w: &mut World, cx: &mut CronCtx) -> Result<(), String> {
     let due: Vec<DocRef> = pcs.into_iter().filter(|d| matches!(d.obj.get(Atom::intern("deleteTime")), Some(Val::Num(t)) if *t < now)).collect();
     let (mul, pow) = (C::POWER_LEVEL_MULTIPLY as f64, C::POWER_LEVEL_POW as f64);
     let base = |level: f64| crate::processor::js_pow(level, pow) * mul;
+    let mut rebuilt = false;
     for pc in due {
         if !truthy(&field(&pc.obj, "deleteTime")) {
             continue;
@@ -647,6 +648,11 @@ fn delete_power_creeps(w: &mut World, cx: &mut CronCtx) -> Result<(), String> {
         let change = crate::processor::js_round(power - prev - (power - cur) * (cur - prev) / (next - cur));
         let id = w.users[u as usize].id;
         apply(w, Ops { users: vec![DbOp::Inc(id, vec![atom!("power")], -change)], users_power_creeps: vec![DbOp::Remove(pc.id())], ..Ops::default() });
+        // removeWhere rebuilds the user index for everyone. Further removals keep it in creation order
+        if !rebuilt {
+            crate::coll::rebuild_power_creep_index(w);
+            rebuilt = true;
+        }
     }
     Ok(())
 }
