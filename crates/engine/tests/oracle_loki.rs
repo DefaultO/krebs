@@ -186,6 +186,31 @@ fn replay_settles_pending_deals_once() {
 }
 
 #[test]
+fn replay_checks_stored_fields_without_rescaling_prices() {
+    let load = |intents: &str| engine::loki::import_for_replay(&format!(r#"{{"collections":[
+        {{"name":"users","data":[{{"_id":"buyer","money":12000,"resources":{{}}}}]}},
+        {{"name":"users.intents","data":[{{"user":"buyer","intents":{intents}}}]}}
+    ]}}"#), &opts());
+    for intents in [
+        r#"{"createOrder":[{"type":"buy","resourceType":"cpuUnlock","price":1000,"totalAmount":1,"extra":[null]}]}"#,
+        r#"{"createOrder":[{"type":"buy","resourceType":"cpuUnlock","price":1000,"totalAmount":1,"user":"other"}]}"#,
+        r#"{"extendOrder":[{"orderId":"bid","addAmount":[1,null]}]}"#,
+        r#"{"deal":[{"orderId":"bid","amount":1.5}]}"#,
+        r#"{"deletePowerCreep":[{"id":"pc","cancel":{}}]}"#,
+        r#"{"move":[{"direction":1}]}"#,
+    ] {
+        assert!(load(intents).is_err(), "{intents}");
+    }
+    let mut w = load(r#"{"createOrder":[{"type":"buy","resourceType":"cpuUnlock","price":1000,"totalAmount":1}],
+        "deletePowerCreep":[{"id":"pc","cancel":false}]}"#).unwrap();
+    let hooks = engine::hooks::ProcessorHooks::default();
+    let ctx = engine::processor::global::GlobalCtx { time: w.time, vnow: w.clock.at(w.time), hooks: &hooks, order_override: None };
+    engine::processor::global::run(&mut w, &ctx);
+    assert_eq!(w.market.orders[0].obj.get(Atom::intern("price")), Some(&Val::Num(1000.0)));
+    assert_eq!(w.users[0].doc.get(Atom::intern("money")), Some(&Val::Num(11950.0)));
+}
+
+#[test]
 fn replay_rejects_unsupported_or_incomplete_input() {
     for collection in [
         r#"{"name":"rooms.intents","data":[{"room":"W2N3","users":{}}]}"#,

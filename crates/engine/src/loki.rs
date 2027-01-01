@@ -388,7 +388,31 @@ pub fn import(text: &str, opts: &ImportOpts) -> Result<(World, ImportReport), St
     build(&db, None, opts)
 }
 
+// Stored prices already use thousandths. Sanitizing them as new submissions scales them again
+fn valid_global_queue(name: &str, value: &Val) -> bool {
+    use crate::system::{intent_type, FieldType as Ty};
+    if !matches!(name, "cancelOrder" | "changeOrderPrice" | "createOrder" | "deal" | "extendOrder")
+        && !crate::processor::global_intents::power::INTENT_TYPES.contains(&name)
+    {
+        return false;
+    }
+    let (Some(fields), Val::Arr(items)) = (intent_type(name, &[]), value) else { return false };
+    items.iter().all(|item| {
+        let Some(obj) = item.as_obj() else { return false };
+        obj.iter().all(|(key, val)| {
+            let Some(&(_, ty)) = fields.iter().find(|(field, _)| *field == key.as_str()) else { return false };
+            match (ty, val) {
+                (Ty::String | Ty::UserString, Val::Str(_)) | (Ty::Boolean, Val::Bool(_)) => true,
+                (Ty::Number | Ty::Price, Val::Num(n)) => n.is_finite() && n.fract() == 0.0,
+                (Ty::Number | Ty::Price, Val::Null) => true,
+                _ => false,
+            }
+        })
+    })
+}
+
 /// Load a trusted offline fixture taken before runners submit their intents.
+/// Accept built-in market and power commands with stored field types.
 /// Treat queued `users.intents` as API submissions. Within each user they precede the runner in file order.
 /// The next global stage consumes them. Saving or exporting before that stage loses the queue.
 /// Use [`import`] for normal saves, where executing stale commands would be unsafe
@@ -408,8 +432,8 @@ pub fn import_for_replay(text: &str, opts: &ImportOpts) -> Result<World, String>
         let intents = doc.get(key("intents")).and_then(Val::as_obj)
             .ok_or_else(|| format!("users.intents[{i}]: expected an intents object"))?;
         for (name, value) in intents.iter() {
-            if !matches!(value, Val::Arr(items) if items.iter().all(|v| matches!(v, Val::Obj(_)))) {
-                return Err(format!("users.intents[{i}]: expected an array of objects for {}", name.as_str()));
+            if !valid_global_queue(name.as_str(), value) {
+                return Err(format!("users.intents[{i}]: invalid stored command {}", name.as_str()));
             }
         }
         let arrival = u32::try_from(i).map_err(|_| "too many users.intents")?;
