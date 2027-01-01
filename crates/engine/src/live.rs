@@ -219,6 +219,17 @@ impl O {
         }
     }
 
+    /// Read a field that has no live value yet. Leave wholly stored docs to get, since
+    /// the first nested read changes what with_stored can see
+    pub(crate) fn stored_field<R>(&self, key: Atom, read: impl FnOnce(&Val) -> Option<R>) -> Option<R> {
+        let p = self.0.props.borrow();
+        let Props::Doc(d, beside) = &*p else { return None };
+        if beside.is_empty() || find(beside, key).is_some() {
+            return None;
+        }
+        read(d.obj.get(key)?)
+    }
+
     /// `o.k`; Undef when absent.
     pub fn get(&self, k: Atom) -> V {
         match &*self.0.props.borrow() {
