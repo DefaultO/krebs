@@ -62,6 +62,26 @@ fn global_oracle() {
     check_all("global", replay);
 }
 
+#[test]
+fn dotted_increment_keeps_prior_literal_fields() {
+    let case = Case {
+        file: "global".into(),
+        name: "pixel balance after an earlier deal".into(),
+        scenario: Json::parse(r#"{"db":{"users":[{"_id":"a","resources":{"pixel":2},"resources.pixel":-1,"memo.label":"keep","bonus.total":7}]}}"#).unwrap(),
+        result: Json::parse(r#"{
+            "fRows":["BUG-DOTKEY-INC"],
+            "ops":{"users":[{"op":"update","id":"a","update":{"$inc":{"resources.pixel":-1}}}]},
+            "outcome":{"users":[{"_id":"a","resources":{"pixel":2},"resources.pixel":-2,"memo.label":"keep","bonus.total":7}]}
+        }"#).unwrap(),
+    };
+    // Only this tick's -1 moves to the nested balance. Existing literal keys retain their values and order
+    let actual = r#"{"users":[{"_id":"a","resources":{"pixel":1},"resources.pixel":-1,"memo.label":"keep","bonus.total":7}]}"#;
+    let check = |s: &str| verdict(&case, || Ok(Json::parse(s).unwrap()));
+    assert!(matches!(check(actual), Verdict::Pass));
+    assert!(matches!(check(&actual.replace("pixel\":1", "pixel\":0")), Verdict::Fail(_)));
+    assert!(matches!(check(&actual.replace("total\":7", "total\":8")), Verdict::Fail(_)));
+}
+
 /// CHITIN_ORACLE=1: random global stages from the live oracle.
 #[test]
 fn global_fuzz() {
