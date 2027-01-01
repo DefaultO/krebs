@@ -14,7 +14,8 @@
 //! the repeats; `CHITIN_NATIVE_PROFILE_P3` samples them too). `--report-every N` prints an `every {json}` line of what
 //! the last N ticks cost and held, and `--save-every N` writes a checkpoint to `<save>/<tick>/`: a run's cost by age.
 //! Every player VM holds its own V8 heap (~12 MB each with the M1 bot), so the run is capped at M MB (default
-//! 4096): refused up front when the bots alone would pass it, stopped as soon as the process does.
+//! 4096). Check the requested bots before generation. On a loaded world, count potential runners
+//! before the first tick. Check process memory after every tick
 //! Profiling: the JS tick is split by `natives.mark` calls (host/prelude.js, driver/runtime.js; `mark(4..35)` in
 //! any JS file adds a numbered probe). `CHITIN_JS_PROFILE=<µs>` samples the JS stack of running VMs that often and
 //! prints the hottest functions and lines (`CHITIN_JS_PROFILE_TOP=<n>` rows), GC pauses and per-space heap sizes;
@@ -514,24 +515,31 @@ fn report(label: &str, t: &PhaseTimes, wall: f64, rt: &runtime::Runtime, w: &Wor
     }
 }
 
+fn check_memory(bots: usize, max_mb: u64) {
+    const MB_PER_BOT: u128 = 20;
+    let need = bots as u128 * MB_PER_BOT;
+    if need > max_mb as u128 {
+        crate::fail(&format!("{bots} bots need about {need} MB (~{MB_PER_BOT} MB per VM), over --max-memory-mb {max_mb}"));
+    }
+}
+
 pub fn run(cfg: Config, args: &Args) {
     runtime::init_v8();
     runtime::timing::BENCH.store(true, std::sync::atomic::Ordering::Relaxed);
     let num = |k: &str, d: u64| args.flag(k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(d);
     let (bots, ticks, warmup) = (num("bots", 100) as usize, num("ticks", 200), num("warmup", 20));
     let max_mb = num("max-memory-mb", 4096);
-    const MB_PER_BOT: u64 = 20;
-    if bots as u64 * MB_PER_BOT > max_mb {
-        crate::fail(&format!("{bots} bots need about {} MB (~{MB_PER_BOT} MB per VM), over --max-memory-mb {max_mb}", bots as u64 * MB_PER_BOT));
+    let source = (args.flag("load"), args.flag("scenario"));
+    let generated = matches!(source, (None, None));
+    if generated {
+        check_memory(bots, max_mb);
     }
     let modules = args.flag("bot").map(load_bot).unwrap_or_else(|| Json::Obj(vec![("main".into(), s(M1_BOT))]));
-    let data = std::env::temp_dir().join(format!("chitin-bench-{}", std::process::id()));
-    std::fs::create_dir_all(&data).unwrap();
     let spec = crate::new_spec(&cfg);
 
     let started = Instant::now();
     let pool = util::pool::Pool::new(crate::logical_cores());
-    let mut w = match (args.flag("load"), args.flag("scenario")) {
+    let mut w = match source {
         (Some(dir), _) => {
             let w = load_state(&cfg, &spec, dir);
             println!("world: {} rooms, {} users loaded at tick {} in {:.1} s", w.rooms.len(), w.users.len(), w.time, started.elapsed().as_secs_f64());
@@ -552,6 +560,11 @@ pub fn run(cfg: Config, args: &Args) {
             w
         }
     };
+    if !generated && (warmup > 0 || ticks > 0) {
+        check_memory(engine::runner::make::potential_runners(&w), max_mb);
+    }
+    let data = std::env::temp_dir().join(format!("chitin-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&data).unwrap();
     println!("memory before the runtime: {:.0} MB", util::sys::process_memory() as f64 / 1048576.0);
     let env = &w.env;
     w.env = Arc::new(engine::world::EnvState { tick_rate_ms: 0, paused: false, last_accessible_update: env.last_accessible_update, status_dirty: env.status_dirty });
