@@ -205,6 +205,7 @@ impl Config {
 	let port_flag = |k: &str, v: &str| v.parse::<u16>().map_err(|_| format!("--{k}: not a port from 0 to 65535: {v:?}"));
         for (k, v) in &args.flags {
             match k.as_str() {
+                "force" if v != "true" => return Err("use --force without a value to replace a world".into()),
                 "config" | "profile" | "force" | "friends" | "password-stdin" | "announce-port" | "password" | "email" | "server" | "bots" | "ticks" | "warmup" | "report-every" | "save-every" | "bot" | "max-memory-mb" | "scenario" | "tile" | "load" | "save" | "console" | "p3-repeat" => {}
                 "data" => c.data = PathBuf::from(v),
                 "mods" => c.mods = v.split(',').map(str::trim).filter(|m| !m.is_empty()).map(str::to_string).collect(),
