@@ -20,6 +20,43 @@ fn replay(c: &Case) -> Verdict {
 }
 
 #[test]
+fn terminal_send_shares_unchanged_market_collections() {
+    use engine::coll::{write, Write};
+    use engine::doc::Obj;
+    use engine::processor::global;
+    use std::sync::Arc;
+
+    let case = cases("global").into_iter().find(|c| c.name == "terminal send: energy with distance fee, description escaped").unwrap();
+    let s = GlobalScenario::from_json(&case.scenario).unwrap();
+    let mut w = s.world().unwrap();
+    for collection in ["users.money", "users.resources", "market.stats"] {
+        write(&mut w, collection, vec![Write::Insert(Obj::new())]).unwrap();
+    }
+    let before = w.market.clone();
+    assert_eq!((before.money.len(), before.resources.len(), before.stats.len()), (1, 1, 1));
+    assert_eq!(before.transactions_of("u1", false).count(), 0);
+    let ctx = global::GlobalCtx { time: s.game_time, vnow: s.clock.at(s.game_time), hooks: &Default::default(), order_override: None };
+    global::run(&mut w, &ctx);
+    assert_eq!(w.market.transactions_of("u1", false).count(), 1);
+    assert!(before.transactions.is_empty());
+    assert!(Arc::ptr_eq(&before.money, &w.market.money));
+    assert!(Arc::ptr_eq(&before.resources, &w.market.resources));
+    assert!(Arc::ptr_eq(&before.stats, &w.market.stats));
+
+    write(&mut w, "market.orders", vec![Write::Insert(Obj::new())]).unwrap();
+    let sent = w.market.clone();
+    assert_eq!(sent.orders.len(), 1);
+    write(&mut w, "users.money", vec![Write::Insert(Obj::new())]).unwrap();
+    assert_eq!((sent.money.len(), w.market.money.len()), (1, 2));
+    assert!(Arc::ptr_eq(&sent.orders, &w.market.orders));
+    assert!(Arc::ptr_eq(&sent.transactions, &w.market.transactions));
+    let id = sent.transactions[0].id();
+    write(&mut w, "transactions", vec![Write::Remove(id.as_str().into())]).unwrap();
+    assert_eq!(w.market.transactions_of("u1", false).count(), 0);
+    assert_eq!(sent.transactions_of("u1", false).count(), 1);
+}
+
+#[test]
 fn global_scenarios_round_trip() {
     let cases = cases("global");
     assert!(!cases.is_empty(), "no global oracle fixtures found");

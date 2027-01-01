@@ -345,22 +345,24 @@ pub(crate) fn apply(w: &mut World, ops: Ops) {
     if market_touched {
         let m = w.market.clone();
         // Intershard orders share market.orders on a single-shard server (the oracle does the same).
-        let mut orders = SeqStore::new(&m.orders);
-        bulk::apply(&mut orders, ops.market_orders);
-        bulk::apply(&mut orders, ops.intershard_orders);
-        let orders = orders.finish(w);
-        let mut money = PlainStore::new(&m.money);
-        bulk::apply(&mut money, ops.users_money);
-        let money = money.finish(w);
-        let mut transactions = SeqStore::new(&m.transactions);
-        bulk::apply(&mut transactions, ops.transactions);
-        let transactions = transactions.finish(w);
-        let mut resources = PlainStore::new(&m.resources);
-        bulk::apply(&mut resources, ops.users_resources);
-        let resources = resources.finish(w);
-        let mut stats = PlainStore::new(&m.stats);
-        bulk::apply(&mut stats, ops.market_stats);
-        let stats = stats.finish(w);
+        let orders = if ops.market_orders.is_empty() && ops.intershard_orders.is_empty() {
+            m.orders.clone()
+        } else {
+            let mut orders = SeqStore::new(&m.orders);
+            bulk::apply(&mut orders, ops.market_orders);
+            bulk::apply(&mut orders, ops.intershard_orders);
+            orders.finish(w)
+        };
+        let money = PlainStore::apply(w, &m.money, ops.users_money);
+        let transactions = if ops.transactions.is_empty() {
+            m.transactions.clone()
+        } else {
+            let mut transactions = SeqStore::new(&m.transactions);
+            bulk::apply(&mut transactions, ops.transactions);
+            transactions.finish(w)
+        };
+        let resources = PlainStore::apply(w, &m.resources, ops.users_resources);
+        let stats = PlainStore::apply(w, &m.stats, ops.market_stats);
         w.market = Arc::new(MarketState::new(orders, stats, transactions, money, resources));
     }
 
@@ -448,12 +450,13 @@ struct PlainStore {
 }
 
 impl PlainStore {
-    fn new(docs: &[Arc<Obj>]) -> PlainStore {
-        PlainStore { docs: docs.to_vec(), inserts: Vec::new() }
-    }
-
-    fn finish(self, w: &mut World) -> Arc<[Arc<Obj>]> {
-        let PlainStore { mut docs, inserts } = self;
+    fn apply(w: &mut World, original: &Arc<[Arc<Obj>]>, ops: Vec<DbOp>) -> Arc<[Arc<Obj>]> {
+        if ops.is_empty() {
+            return original.clone();
+        }
+        let mut store = PlainStore { docs: original.to_vec(), inserts: Vec::new() };
+        bulk::apply(&mut store, ops);
+        let PlainStore { mut docs, inserts } = store;
         for mut o in inserts {
             ensure_id(w, &mut o);
             docs.push(Arc::new(o));
