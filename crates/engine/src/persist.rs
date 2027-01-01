@@ -6,7 +6,7 @@
 //! It holds what a Loki export holds (`loki::docs` of every collection, the env keys `loki::import` reads, the
 //! `chitin` resume key) without what import rebuilds (terrainData, accessibleRooms, roomStatusData), terrain
 //! packed; loading builds the world through the same `loki::build`. `chitin export` still writes a Loki db.json;
-//! a `<data>/db.json` from before the store is loaded once and renamed `db.json.migrated`.
+//! `serve` migrates an old `<data>/db.json` to the store and renames it `db.json.migrated`
 //!
 //! Format: `MAGIC`, then sections `tag u8 | len u64 LE | payload | crc32(payload) u32 LE`, then tag 0.
 //!   b'E' env: an Obj (one per file, first)        b'K' env keys of one user: n, (key, Val)*
@@ -89,6 +89,15 @@ pub fn save(data: &Path, view: &WorldView, profile: Profile) -> std::io::Result<
 
 /// Load the newest valid checkpoint. Migrate a legacy db.json only when both binary files are absent
 pub fn load(data: &Path, opts: &ImportOpts) -> Option<Result<(World, ImportReport), String>> {
+    load_inner(data, opts, true)
+}
+
+/// Load the same world as `load` without writing a checkpoint or renaming a legacy db.json
+pub fn load_read_only(data: &Path, opts: &ImportOpts) -> Option<Result<(World, ImportReport), String>> {
+    load_inner(data, opts, false)
+}
+
+fn load_inner(data: &Path, opts: &ImportOpts, migrate_legacy: bool) -> Option<Result<(World, ImportReport), String>> {
     // a file that is there and cannot be read is a damaged world, not a missing one: a missing one gets generated afresh,
     // and the next save would replace what is on disk
     let read = |p: &Path| match std::fs::read(p) {
@@ -119,6 +128,9 @@ pub fn load(data: &Path, opts: &ImportOpts) -> Option<Result<(World, ImportRepor
         Err(e) => return Some(Err(format!("{}: {e}", legacy_path(data).display()))),
     };
     Some(loki::import(&text, opts).and_then(|(w, report)| {
+        if !migrate_legacy {
+            return Ok((w, report));
+        }
         let err = |e: std::io::Error| format!("migrating {}: {e}", legacy_path(data).display());
         save(data, &w.view(), w.compat.profile).map_err(err)?;
         std::fs::rename(legacy_path(data), data.join("db.json.migrated")).map_err(err)?;

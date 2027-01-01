@@ -284,11 +284,11 @@ fn load_scenario(cfg: &Config, path: &str, copies: usize) -> World {
     w
 }
 
-/// `--load <dir>`: the checkpoint in `dir`, as `serve` loads one.
+/// Load the checkpoint as `serve` does, but leave a legacy db.json in place
 fn load_state(cfg: &Config, spec: &Json, dir: &str) -> World {
     let dir = std::path::Path::new(dir);
     let fail = |e: &dyn std::fmt::Display| -> ! { crate::fail(&format!("{}: {e}", engine::persist::path(dir).display())) };
-    let (mut w, report) = engine::persist::load(dir, &crate::import_opts(cfg, spec)).unwrap_or_else(|| fail(&"no world")).unwrap_or_else(|e| fail(&e));
+    let (mut w, report) = engine::persist::load_read_only(dir, &crate::import_opts(cfg, spec)).unwrap_or_else(|| fail(&"no world")).unwrap_or_else(|e| fail(&e));
     crate::report_import(&report);
     crate::apply_config(&mut w, cfg);
     w
@@ -650,6 +650,29 @@ pub fn run(cfg: Config, args: &Args) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn loading_a_legacy_benchmark_leaves_the_input_unchanged() {
+        use super::{Args, Config};
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("krebs-bench-input-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("krebs.json");
+        fs::write(&file, "{}").unwrap();
+        let cfg = Config::load(&Args::parse(&["bench".into(), "--config".into(), file.to_str().unwrap().into()])).unwrap();
+        let db = r#"{"collections":[{"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":47}}]}]}"#;
+        fs::write(dir.join("db.json"), db).unwrap();
+        fs::write(dir.join("db.json.migrated"), "older world").unwrap();
+        for _ in 0..2 {
+            let loaded = super::load_state(&cfg, &crate::new_spec(&cfg), dir.to_str().unwrap());
+            assert_eq!(loaded.time, 47);
+            assert_eq!(fs::read_to_string(dir.join("db.json.migrated")).unwrap(), "older world");
+            assert_eq!(fs::read_to_string(dir.join("db.json")).unwrap(), db);
+            assert!(!dir.join("world.bin").exists() && !dir.join("world.bin.prev").exists());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn loaded_bench_uses_engine_settings_and_keeps_the_saved_profile() {
         use super::{Args, Config, Json};

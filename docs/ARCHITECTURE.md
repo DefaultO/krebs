@@ -291,6 +291,9 @@ in all. Measured from it (ticks 50–250 after loading): 215.6 ms/tick, 838 room
 40, capture 31. Growing it further stopped at the 4 GB cap 630 ticks on (27 heaps jumped 2.8 → 4.2 GB within 10
 ticks), so ~3 GB is where 27 grown players of this kind sit.
 
+When both binary checkpoints are absent, `bench --load` reads a legacy `db.json` in memory without migrating it.
+For repeated runs with the same clock and seed, import an official database once and load its binary checkpoint.
+
 **Serial phases on the grown world.** P6 cost 8–9 ms per tick, nearly all of it `World::view` freeing the snapshots
 replaced two views back (their docs, blobs and doc JSON) as the spare view took the new ones. Those drops now go to the
 `snapshot-drop` thread (§2.1) and P6 takes 0.2–0.9 ms; interleaved A/B, 3 rounds: 206.5 → 195.0 ms/tick. More
