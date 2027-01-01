@@ -58,6 +58,34 @@ fn probes_both(name: &str, bot: &str, ticks: u32) -> Vec<String> {
     off
 }
 
+#[test]
+fn module_and_require_use_the_active_branch_timestamp() {
+    let dir = Dir::new("code-timestamp");
+    // Both users start at code version 1. Check the module cache on the second tick too
+    let db = r#"{"collections":[
+        {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":1000}}]},
+        {"name":"rooms","data":[{"_id":"W1N1","status":"normal"},{"_id":"W2N1","status":"normal"}]},
+        {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"},{"room":"W2N1","terrain":"PLAIN"}]},
+        {"name":"rooms.objects","data":[
+            {"_id":"c1","room":"W1N1","type":"controller","x":20,"y":20,"user":"u1","level":1,"downgradeTime":20000},
+            {"_id":"c2","room":"W2N1","type":"controller","x":20,"y":20,"user":"u2","level":1,"downgradeTime":20000}]},
+        {"name":"users","data":[
+            {"_id":"u1","username":"Alice","active":1,"cpu":100,"cpuAvailable":10000},
+            {"_id":"u2","username":"Bob","active":1,"cpu":100,"cpuAvailable":10000}]},
+        {"name":"users.code","data":[
+            {"user":"u1","branch":"other","activeSim":true,"timestamp":99,"modules":{"main":""}},
+            {"user":"u1","branch":"live","activeWorld":true,"timestamp":0,"modules":{"main":"BOT"}},
+            {"user":"u2","branch":"live","activeWorld":true,"timestamp":1700000000123,"modules":{"main":"BOT"}}]}
+    ]}"#;
+    let bot = "let n = 0; module.exports.loop = () => console.log('probe', module.user, module.timestamp, require.timestamp, ++n);";
+    std::fs::write(dir.0.join("db.json"), db.replace("PLAIN", &"0".repeat(2500)).replace("BOT", bot)).unwrap();
+    for on in [false, true] {
+        let mut lines = bench(&dir.0, on, 2, &["--load", "."]);
+        lines.sort();
+        assert_eq!(lines, ["u1 0 0 1", "u1 0 0 2", "u2 1700000000123 1700000000123 1", "u2 1700000000123 1700000000123 2"]);
+    }
+}
+
 /// Doc bodies of the world below by room, each given an `_id` in this order, which is the order `roomObjects` holds them
 /// in. u1 is the bot, u2 a player whose code does nothing. Ramparts lie over structures of every kind, before and after
 /// them in key order, W3N1 holds only things its owner has no vision by, and W4N1 only what the bot may not see.
