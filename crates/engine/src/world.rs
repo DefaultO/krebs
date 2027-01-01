@@ -47,6 +47,8 @@ pub struct World {
     pub active: ActiveSet,
     /// INT-MANUAL, for the next P2: (room, user, object id, intents).
     pub manual_intents: Vec<(RoomIdx, UserIdx, Box<str>, Obj)>,
+    /// Stored runner commands in an offline fixture, consumed by the first P2
+    pub(crate) replay_rooms: BTreeMap<RoomIdx, crate::intents::RoomIntents>,
     /// users.intents; consumed by P5.
     pub global_intents: Vec<GlobalIntentsDoc>,
     pub index: WorldIndex,
@@ -1153,6 +1155,7 @@ impl World {
             env: Arc::new(EnvState::default()),
             active: ActiveSet::default(),
             manual_intents: Vec::new(),
+            replay_rooms: BTreeMap::new(),
             global_intents: Vec::new(),
             index: WorldIndex::default(),
             next_seq,
@@ -1184,6 +1187,7 @@ impl World {
             env: self.env.clone(),
             active: ActiveSet::default(),
             manual_intents: Vec::new(),
+            replay_rooms: BTreeMap::new(),
             global_intents: Vec::new(),
             index: WorldIndex::default(),
             ids: self.ids.clone(),

@@ -1061,6 +1061,7 @@ pub fn remove_room(w: &mut World, room_name: &str) -> Result<(), String> {
     w.index.terminal_sends.remove(&r);
     w.index.power_creep_rooms.remove(&r);
     w.manual_intents.retain(|i| i.0 != r);
+    w.replay_rooms.remove(&r);
     w.rooms[r as usize] = fresh_snapshot(Obj::new(), Vec::new(), w.rooms[r as usize].processed_at);
 
     let mk = &w.market;

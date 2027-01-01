@@ -90,7 +90,8 @@ pub fn save_run(w: &mut World, outs: Vec<RunOutput>) -> Saved {
 
 /// `save_run` with the real-clock reading of CLK-NOTIFY passed in (tests pin it).
 fn save_run_at(w: &mut World, mut outs: Vec<RunOutput>, now: f64) -> Saved {
-    let mut s = Saved::default();
+    // Stored commands are already in the room, even when this tick's runner skips the user
+    let mut s = Saved { buckets: std::mem::take(&mut w.replay_rooms), ..Saved::default() };
     for (room, user, id, intent) in std::mem::take(&mut w.manual_intents) {
         // vanilla: backend/lib/game/api/game.js:522 $merge {users: {[uid]: {objectsManual: {[id]: intent}}}}
         let manual = &mut user_entry(&mut s.buckets, room, user).manual;
@@ -214,8 +215,19 @@ fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64) {
             w.global_intents.push(GlobalIntentsDoc { user: u, from_api: false, arrival, intents: g });
         }
         for (room, objects) in ui.rooms {
-            // $merge {users: {[uid]: {objects}}}: one run per user and tick, so `objects` is still empty
-            user_entry(&mut s.buckets, room, u).objects = objects;
+            let prior = &mut user_entry(&mut s.buckets, room, u).objects;
+            if prior.is_empty() {
+                *prior = objects;
+                continue;
+            }
+            // Storage merges fresh commands over the replay fixture without moving existing keys
+            let stored = prior.len();
+            for (id, intents) in objects {
+                match prior[..stored].iter_mut().find(|(k, _)| *k == id) {
+                    Some((_, prev)) => *prev = merge(prev, &intents),
+                    None => prior.push((id, intents)),
+                }
+            }
         }
     }
 }
@@ -642,6 +654,110 @@ mod tests {
     use util::json::Json;
 
     const CASES: &str = include_str!("../../tests/fixtures/make/cases.ndjson");
+    #[test]
+    fn replay_merges_queued_moves_once_without_rebilling() {
+        use crate::loki::{import, import_for_replay, ImportOpts};
+        use crate::processor::{install, process_room, TickCtx};
+
+        let opts = ImportOpts { seed: 7, profile: Profile::Private, now_ms: 1000, nominal_tick_ms: 1000 };
+        let queue = r#"{"room":"W1N1","_id":"q","$loki":1,"meta":{},"users":{"u":{"objects":{
+            "a":{"move":{"id":"undefined","direction":3}},
+            "b":{"move":{"id":"undefined","direction":5}}
+        }}}}"#;
+        let db = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":10,"activeRooms":["W1N1"]}}]},
+            {"name":"users","data":[{"_id":"u","active":1,"cpu":100,"cpuAvailable":1000}]},
+            {"name":"rooms","data":[{"_id":"W1N1","status":"normal"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[
+                {"_id":"a","type":"creep","user":"u","room":"W1N1","name":"A","x":10,"y":10,"ageTime":200,
+                 "hits":100,"hitsMax":100,"fatigue":0,"body":[{"type":"move","hits":100}],"store":{}},
+                {"_id":"b","type":"creep","user":"u","room":"W1N1","name":"B","x":20,"y":20,"ageTime":200,
+                 "hits":100,"hitsMax":100,"fatigue":0,"body":[{"type":"move","hits":100}],"store":{}},
+                {"_id":"c","type":"creep","user":"u","room":"W1N1","name":"C","x":30,"y":30,"ageTime":200,
+                 "hits":100,"hitsMax":100,"fatigue":0,"body":[{"type":"move","hits":100}],"store":{}}]},
+            {"name":"rooms.intents","data":[QUEUE]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500)).replace("QUEUE", queue);
+        let (mut normal, report) = import(&db, &opts).unwrap();
+        assert_eq!(report.pending_intents, 1);
+        assert!(save_run(&mut normal, vec![]).buckets.is_empty());
+        let mut removed = import_for_replay(&db, &opts).unwrap();
+        assert!(save_run(&mut removed.fork(), vec![]).buckets.is_empty());
+        crate::mapgen::remove_room(&mut removed, "W1N1").unwrap();
+        assert!(save_run(&mut removed, vec![]).buckets.is_empty());
+        for invalid in [
+            db.replace(queue, &format!("{queue},{queue}")),
+            db.replace(r#""a""#, r#""room""#),
+            db.replace(r#""users":{"u":"#, r#""users":{"absent":"#),
+            db.replace(r#""users":{"u":"#, r#""unexpected":1,"users":{"u":"#),
+            db.replace(r#""_id":"q""#, r#""_id":2"#),
+            db.replace(r#""objects":"#, r#""objectsManual":"#),
+            db.replace(r#""direction":5"#, r#""direction":2.5"#),
+            db.replace(r#""direction":5"#, r#""direction":9"#),
+            db.replace(r#""direction":5"#, r#""direction":"5""#),
+            db.replace(r#""id":"undefined""#, r#""id":"a""#),
+            db.replace(r#""user":"u""#, r#""user":"v""#),
+            db.replace(r#""type":"creep""#, r#""type":"tower""#),
+            db.replace(r#""activeRooms":["W1N1"]"#, r#""activeRooms":[]"#),
+        ] {
+            assert_ne!(invalid, db);
+            assert!(import_for_replay(&invalid, &opts).is_err());
+        }
+
+        // Only the fresh move costs CPU. The two clean times catch both omitting it and charging an old move
+        let fresh = Json::parse(r#"{"count":1,"intents":{"W1N1":{
+            "c":{"say":{"message":"new","isPublic":true}},
+            "b":{"move":{"id":"undefined","direction":1}},
+            "a":{"say":{"message":"hi","isPublic":true}}
+        }}}"#).unwrap();
+        let depleted = db.replace(r#""cpuAvailable":1000"#, r#""cpuAvailable":-5"#);
+        for (data, clean) in [(&depleted, None), (&db, Some(0.0)), (&db, Some(0.75))] {
+            let mut w = import_for_replay(data, &opts).unwrap();
+            let (jobs, mut outs) = users_to_run(&w, w.time);
+            if let Some(ms) = clean {
+                assert_eq!((jobs.len(), outs.len()), (1, 0));
+                let mut out = super::output(jobs[0].user, RunStatus::Done, None);
+                out.used_clean_ms = ms;
+                out.used_time = 1;
+                out.intents = Some(crate::intents::parse_store_output(&fresh, &w.meta));
+                outs.push(out);
+            } else {
+                assert_eq!((jobs.len(), outs.len()), (0, 1));
+                assert!(matches!(outs[0].status, RunStatus::Skipped));
+            }
+
+            let mut saved = save_run(&mut w, outs);
+            assert_eq!(w.users[0].doc.get(atom!("cpuAvailable")), Some(&Val::Num(if clean.is_some() { 1099.0 } else { 95.0 })));
+            assert_eq!(saved.cpu.len(), if clean.is_some() { 1 } else { 0 });
+            assert_eq!(saved.buckets.len(), 1);
+            let bucket = saved.buckets.remove(&0).unwrap();
+            assert_eq!(bucket.users.len(), 1);
+            let entry = &bucket.users[0];
+            assert!(entry.manual.is_empty());
+            let ids: Vec<_> = entry.objects.iter().map(|(id, _)| &**id).collect();
+            assert_eq!(ids, if clean.is_some() { vec!["a", "b", "c"] } else { vec!["a", "b"] });
+
+            assert_eq!(w.active.take(), [0]);
+            let ctx = TickCtx {
+                time: w.time, vnow: w.clock.at(w.time), seed: w.seed, compat: &w.compat, config: &w.config,
+                meta: &w.meta, terrain: &w.terrain, access: &w.access, users: &w.users, user_ids: &w.user_ids,
+                hooks: &Default::default(), order_override: None,
+            };
+            let result = process_room(&ctx, 0, &w.rooms[0], bucket);
+            assert_eq!(result.crashed, None);
+            install(&mut w, vec![result]);
+            let a = &w.rooms[0].objects[0].obj;
+            let b = &w.rooms[0].objects[1].obj;
+            let pos = |o: &Obj| [atom!("x"), atom!("y")].map(|k| o.get(k).and_then(Val::as_f64).unwrap());
+            assert_eq!(pos(a), [11.0, 10.0]);
+            assert_eq!(pos(b), [20.0, if clean.is_some() { 19.0 } else { 21.0 }]);
+            let log = a.get(atom!("actionLog")).and_then(Val::as_obj).unwrap();
+            let say = log.get(atom!("say")).and_then(Val::as_obj);
+            assert_eq!(say.and_then(|s| s.get(atom!("message"))).and_then(Val::as_str), clean.map(|_| "hi"));
+            w.time += 1;
+            assert!(save_run(&mut w, vec![]).buckets.is_empty());
+        }
+    }
 
     /// Undoes gen.js's `{"$repeat": [char, n]}` compaction.
     fn expand(j: &Json) -> Json {
