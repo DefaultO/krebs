@@ -555,6 +555,30 @@ fn bundle_loader_resolves_like_the_vanilla_tree() {
 }
 
 #[test]
+fn foreign_segment_fields_are_own_properties() {
+    let run = Run::new(48, r#"
+        var keys = ['username', 'id', 'data'], intercepted = false;
+        module.exports.loop = function () {
+            if (!H.foreign) {
+                for (const k of keys) {
+                    Object.defineProperty(Object.prototype, k, {configurable: true, set(value) { intercepted = true; }});
+                }
+                return;
+            }
+            for (const k of keys) delete Object.prototype[k];
+            H.log(intercepted);
+            H.log(JSON.stringify(H.foreign));
+        };"#);
+    let setup = run.on(rt());
+    assert!(is(&setup, RunStatus::Done), "{}", status(&setup));
+    let mut input = run.input();
+    input.foreign_segment = Some(("Bob".into(), 7, JsStr::from_str("stored")));
+    let out = rt().run_input(world(), input);
+    assert!(is(&out, RunStatus::Done), "{}", status(&out));
+    assert_eq!(out.console_log, ["false", r#"{"username":"Bob","id":7,"data":"stored"}"#]);
+}
+
+#[test]
 fn market_natives() {
     let run = Run::new(22, r#"
         module.exports.loop = function () {
@@ -575,6 +599,39 @@ fn market_natives() {
             r#"[{"resourceType":"H","date":"2026-10-01","transactions":1,"volume":2,"avgPrice":3,"stddevPrice":0}] {} 1"#,
         ]
     );
+}
+
+#[test]
+fn segment_input_matches_the_driver_copy() {
+    let mut run = Run::new(47, r#"
+        var tick = 0, intercepted = false;
+        module.exports.loop = function () {
+            if (++tick === 1) {
+                Object.defineProperty(Object.prototype, 'toLocaleString', {enumerable: true});
+                Object.defineProperty(Object.prototype, '99', {configurable: true, set(value) { intercepted = true; }});
+                return;
+            }
+            H.log(Object.keys(H.raw.segments).join(','));
+            delete H.raw.segments.toLocaleString;
+            if (tick === 3) {
+                delete Object.prototype[99];
+                Object.defineProperty(Object.prototype, 'toLocaleString', {enumerable: false});
+                H.log(intercepted);
+            }
+        };"#);
+    let setup = run.on(rt());
+    assert!(is(&setup, RunStatus::Done), "{}", status(&setup));
+    // data.js omits memorySegments entirely until a segment is active
+    let empty = run.on(rt());
+    assert!(is(&empty, RunStatus::Done), "{}", status(&empty));
+    assert_eq!(empty.console_log, [""]);
+    assert!(empty.segments.is_empty());
+    // ExternalCopy defines own entries, then runtime.js also copies inherited enumerable keys
+    run.segments.push((99, JsStr::from_str("stored")));
+    let active = run.on(rt());
+    assert!(is(&active, RunStatus::Done), "{}", status(&active));
+    assert_eq!(active.console_log, ["99,toLocaleString", "false"]);
+    assert_eq!(active.segments, run.segments);
 }
 
 #[test]

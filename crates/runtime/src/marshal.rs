@@ -74,7 +74,13 @@ fn owned<'s>(scope: &mut v8::PinScope<'s, '_>, s: String) -> v8::Local<'s, v8::S
     }
 }
 
-/// `__tick(meta, blobs, eventLogs, memory|undefined, segments, foreignSegment|undefined,
+// ExternalCopy defines own properties, even when a previous tick installed a prototype setter
+fn define(scope: &mut v8::PinScope, o: v8::Local<v8::Object>, key: &str, value: v8::Local<v8::Value>) {
+    let k = v8::String::new(scope, key).unwrap();
+    o.create_data_property(scope, k.into(), value);
+}
+
+/// `__tick(meta, blobs, eventLogs, memory|undefined, segments|undefined, foreignSegment|undefined,
 /// modules|undefined, plans|undefined)` arguments (§6.7; plans: doc_reuse.rs).
 pub(crate) fn tick_args<'s>(scope: &mut v8::PinScope<'s, '_>, input: RunInput, plans: Option<String>, pass_memory: bool, pass_code: bool) -> [v8::Local<'s, v8::Value>; 8] {
     let undefined: v8::Local<v8::Value> = v8::undefined(scope).into();
@@ -99,21 +105,26 @@ pub(crate) fn tick_args<'s>(scope: &mut v8::PinScope<'s, '_>, input: RunInput, p
         logs.set_index(scope, i as u32, s.into());
     }
     let memory = if pass_memory { js_string(scope, &input.memory).into() } else { undefined };
-    let segments = v8::Object::new(scope);
-    for (id, data) in &input.segments {
-        let s = js_string(scope, data);
-        let k = v8::Integer::new_from_unsigned(scope, *id as u32);
-        segments.set(scope, k.into(), s.into());
-    }
+    // data.js omits memorySegments when none are active
+    let segments = if input.segments.is_empty() {
+        undefined
+    } else {
+        let segments = v8::Object::new(scope);
+        for (id, data) in &input.segments {
+            let s = js_string(scope, data);
+            define(scope, segments, &id.to_string(), s.into());
+        }
+        segments.into()
+    };
     let foreign = match &input.foreign_segment {
         Some((username, id, data)) => {
             let o = v8::Object::new(scope);
             let u = v8::String::new(scope, username).unwrap();
-            set(scope, o, "username", u.into());
+            define(scope, o, "username", u.into());
             let n = v8::Number::new(scope, *id as f64);
-            set(scope, o, "id", n.into());
+            define(scope, o, "id", n.into());
             let d = js_string(scope, data);
-            set(scope, o, "data", d.into());
+            define(scope, o, "data", d.into());
             o.into()
         }
         None => undefined,
@@ -126,17 +137,14 @@ pub(crate) fn tick_args<'s>(scope: &mut v8::PinScope<'s, '_>, input: RunInput, p
                 // Copied: player code may write to its buffer.
                 Module::Binary(b) => crate::natives::uint8_array(scope, b.to_vec()).expect("Uint8Array").into(),
             };
-            // Own data properties, as vanilla's ExternalCopy of `userCode` builds them: a module named
-            // `__proto__` stays a module instead of hitting the prototype setter.
-            let k = v8::String::new(scope, name).unwrap();
-            o.create_data_property(scope, k.into(), v);
+            define(scope, o, name, v);
         }
         o.into()
     } else {
         undefined
     };
     let plans = plans.map_or(undefined, |p| owned(scope, p).into());
-    [meta, blobs.into(), logs.into(), memory, segments.into(), foreign, modules, plans]
+    [meta, blobs.into(), logs.into(), memory, segments, foreign, modules, plans]
 }
 
 /// What leaves the player isolate.
