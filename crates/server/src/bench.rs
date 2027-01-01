@@ -431,25 +431,34 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+#[derive(Default)]
+struct LastReport {
+    times: PhaseTimes,
+    stages: [(u64, u64); runtime::timing::STAGES.len()],
+}
+
 /// `--report-every n`: what a stretch of n ticks cost and what the world held at its end, as one line of JSON, so a long
 /// run shows which stage grows and what grew with it.
-fn stretch(t: &PhaseTimes, wall: f64, rt: &runtime::Runtime, w: &World) {
-    let run = runtime::timing::take();
-    let bytes = runtime::timing::take_bytes();
-    let ticks = t.ticks.max(1) as f64;
+fn stretch(last: &mut LastReport, t: &PhaseTimes, wall: f64, rt: &runtime::Runtime, w: &World) {
+    let before = std::mem::replace(last, LastReport { times: t.clone(), stages: runtime::timing::stage_totals() });
+    let prev = &before.times;
+    let ticks = (t.ticks - prev.ticks).max(1) as f64;
+    let rooms = t.rooms - prev.rooms;
     let per_tick = |ns: u64| ns as f64 / 1e6 / ticks;
-    let mut line = format!("{{\"tick\":{},\"ms\":{:.3},\"rooms\":{:.1},\"roomUs\":{:.1},\"botCpu\":{:.2}", w.time, wall * 1000.0 / ticks, t.rooms as f64 / ticks, t.room_ns as f64 / 1e3 / t.rooms.max(1) as f64, t.bot_cpu_ms / ticks);
-    for (name, ns) in PHASES.iter().zip(t.ns) {
-        line.push_str(&format!(",\"{name}\":{:.3}", per_tick(ns)));
+    let mut line = format!("{{\"tick\":{},\"ms\":{:.3},\"rooms\":{:.1},\"roomUs\":{:.1},\"botCpu\":{:.2}", w.time, wall * 1000.0 / ticks, rooms as f64 / ticks, (t.room_ns - prev.room_ns) as f64 / 1e3 / rooms.max(1) as f64, (t.bot_cpu_ms - prev.bot_cpu_ms) / ticks);
+    for (i, name) in PHASES.iter().enumerate() {
+        line.push_str(&format!(",\"{name}\":{:.3}", per_tick(t.ns[i] - prev.ns[i])));
     }
-    for (i, (name, ns)) in runtime::timing::STAGES.iter().zip(run).enumerate() {
-        line.push_str(&format!(",\"{name}\":{:.3},\"{name} KB\":{:.0}", per_tick(ns), bytes[i] as f64 / 1024.0 / ticks));
+    for (i, name) in runtime::timing::STAGES.iter().enumerate() {
+        let (ns, bytes) = last.stages[i];
+        let (prev_ns, prev_bytes) = before.stages[i];
+        line.push_str(&format!(",\"{name}\":{:.3},\"{name} KB\":{:.0}", per_tick(ns - prev_ns), (bytes - prev_bytes) as f64 / 1024.0 / ticks));
     }
     let s = rt.stats();
     let kind = |d: &&engine::doc::DocRef| d.obj.get(Atom::intern("type")).and_then(Val::as_str) == Some("creep");
     let objects = w.rooms.iter().map(|r| r.objects.iter().count()).sum::<usize>();
     let creeps = w.rooms.iter().flat_map(|r| r.objects.iter()).filter(kind).count();
-    line.push_str(&format!(",\"heapMb\":{:.1},\"heapPhysicalMb\":{:.1},\"processMb\":{:.0},\"objects\":{objects},\"creeps\":{creeps},\"errors\":{}}}", s.heap_used_mb, s.heap_physical_mb, util::sys::process_memory() as f64 / 1048576.0, t.errors));
+    line.push_str(&format!(",\"heapMb\":{:.1},\"heapPhysicalMb\":{:.1},\"processMb\":{:.0},\"objects\":{objects},\"creeps\":{creeps},\"errors\":{}}}", s.heap_used_mb, s.heap_physical_mb, util::sys::process_memory() as f64 / 1048576.0, t.errors - prev.errors));
     println!("every {line}");
 }
 
@@ -599,13 +608,13 @@ pub fn run(cfg: Config, args: &Args) {
     let sampler = crate::sampler::start_from_env();
     let t1 = Instant::now();
     let (every, save_every) = (num("report-every", 0), num("save-every", 0));
+    let mut last = LastReport::default();
     let mut stretch_from = Instant::now();
     for i in 1..=ticks {
         lp.tick(&mut w);
         progress(&w, &mut since);
         if every > 0 && i % every == 0 {
-            stretch(&lp.times, stretch_from.elapsed().as_secs_f64(), &rt, &w);
-            lp.times = PhaseTimes::default();
+            stretch(&mut last, &lp.times, stretch_from.elapsed().as_secs_f64(), &rt, &w);
             stretch_from = Instant::now();
         }
         if save_every > 0 && i % save_every == 0 {
