@@ -392,7 +392,7 @@ fn decode(b: &[u8], opts: &ImportOpts) -> Result<(World, ImportReport), String> 
     if db.env.is_none() || terrain.is_none() {
         return Err("no env or terrain section".into());
     }
-    loki::build(db, terrain, opts)
+    loki::build(&db, terrain, opts)
 }
 
 // ---- the checkpoint thread ----

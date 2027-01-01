@@ -50,13 +50,26 @@ fn str_of<'a>(o: &'a Obj, k: &str) -> Option<&'a str> {
 
 impl Db {
     pub fn parse(text: &str) -> Result<Db, String> {
+        Self::parse_collections(text, false)
+    }
+
+    fn parse_collections(text: &str, check_queues: bool) -> Result<Db, String> {
         let root = Json::parse(text).map_err(|e| format!("db.json: {e}"))?;
         let colls = root.get("collections").and_then(Json::as_array).ok_or("db.json: no collections")?;
         let mut db = Db { env: None, version: None, colls: Vec::new() };
         for c in colls {
             let name = c.get("name").and_then(Json::as_str).ok_or("db.json: a collection without a name")?;
             let mut docs = Vec::new();
-            for d in c.get("data").and_then(Json::as_array).map_or(&[][..], |a| a.as_slice()) {
+            let data = c.get("data").and_then(Json::as_array);
+            if check_queues && matches!(name, "rooms.intents" | "users.intents") {
+                if db.colls.iter().any(|(n, _)| n == name) {
+                    return Err(format!("replay: duplicate {name} collection"));
+                }
+                if !data.is_some_and(|rows| rows.iter().all(|d| d.as_object().is_some())) {
+                    return Err(format!("replay: expected an array of documents in {name}"));
+                }
+            }
+            for d in data.map_or(&[][..], |a| a.as_slice()) {
                 let Val::Obj(mut o) = Val::from_trusted_json(d) else { continue };
                 let loki = o.remove(key("$loki")).and_then(|v| v.as_f64()).unwrap_or(0.0);
                 o.remove(key("meta"));
@@ -372,7 +385,37 @@ pub struct ImportReport {
 pub fn import(text: &str, opts: &ImportOpts) -> Result<(World, ImportReport), String> {
     let mut db = Db::parse(text)?;
     upgrade(&mut db, opts.now_ms)?;
-    build(db, None, opts)
+    build(&db, None, opts)
+}
+
+/// Load a trusted offline fixture taken before runners submit their intents.
+/// Treat queued `users.intents` as API submissions. Within each user they precede the runner in file order.
+/// The next global stage consumes them. Saving or exporting before that stage loses the queue.
+/// Use [`import`] for normal saves, where executing stale commands would be unsafe
+pub fn import_for_replay(text: &str, opts: &ImportOpts) -> Result<World, String> {
+    let mut db = Db::parse_collections(text, true)?;
+    upgrade(&mut db, opts.now_ms)?;
+    if !db.docs("rooms.intents").is_empty() {
+        return Err("replay: pending rooms.intents are unsupported".into());
+    }
+    let (mut w, report) = build(&db, None, opts)?;
+    if report.orphan_objects != 0 {
+        return Err(format!("replay: {} objects without a room", report.orphan_objects));
+    }
+    for (i, (_, doc)) in db.docs("users.intents").iter().enumerate() {
+        let user = str_of(doc, "user").and_then(Id::new).and_then(|id| w.user_ids.get(&id)).copied()
+            .ok_or_else(|| format!("users.intents[{i}]: unknown user"))?;
+        let intents = doc.get(key("intents")).and_then(Val::as_obj)
+            .ok_or_else(|| format!("users.intents[{i}]: expected an intents object"))?;
+        for (name, value) in intents.iter() {
+            if !matches!(value, Val::Arr(items) if items.iter().all(|v| matches!(v, Val::Obj(_)))) {
+                return Err(format!("users.intents[{i}]: expected an array of objects for {}", name.as_str()));
+            }
+        }
+        let arrival = u32::try_from(i).map_err(|_| "too many users.intents")?;
+        w.global_intents.push(crate::world::GlobalIntentsDoc { user, from_api: true, arrival, intents: intents.clone() });
+    }
+    Ok(w)
 }
 
 fn num_of(o: &Obj, k: &str) -> Option<f64> {
@@ -380,7 +423,7 @@ fn num_of(o: &Obj, k: &str) -> Option<f64> {
 }
 
 /// An upgraded `db` → a World. `terrain`: one per `rooms` doc in order (the native store), else from `rooms.terrain`.
-pub(crate) fn build(db: Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts) -> Result<(World, ImportReport), String> {
+pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts) -> Result<(World, ImportReport), String> {
     let env = db.env.clone().unwrap_or_default();
     let chitin = env.get(key("chitin")).and_then(Val::as_obj).cloned();
     let resume = chitin.is_some();

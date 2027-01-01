@@ -143,3 +143,62 @@ fn import_shipped_db() {
     active.sort_unstable();
     assert_eq!(active, ["W1N1", "W1N9", "W9N1", "W9N9"]);
 }
+
+#[test]
+fn replay_settles_pending_deals_once() {
+    use engine::hooks::ProcessorHooks;
+    use engine::processor::global;
+
+    let data = r#"{"collections":[
+        {"name":"users","data":[
+            {"_id":"buyer","money":12000,"resources":{}},
+            {"_id":"seller","money":0,"resources":{"cpuUnlock":3}}
+        ]},
+        {"name":"market.orders","data":[
+            {"_id":"bid","user":"buyer","active":true,"type":"buy","resourceType":"cpuUnlock",
+             "amount":3,"remainingAmount":3,"totalAmount":3,"price":2000,"createdTimestamp":1}
+        ]},
+        {"name":"users.intents","data":[{"user":"seller","intents":{"deal":[{"orderId":"bid","amount":1}]}}]}
+    ]}"#;
+
+    let (normal, report) = import(data, &opts()).unwrap();
+    assert_eq!(report.pending_intents, 1);
+    assert!(normal.global_intents.is_empty());
+
+    let mut w = engine::loki::import_for_replay(data, &opts()).unwrap();
+    assert_eq!(w.global_intents.len(), 1);
+    assert!(w.global_intents[0].from_api);
+    let hooks = ProcessorHooks::default();
+    for _ in 0..2 {
+        let ctx = global::GlobalCtx { time: w.time, vnow: w.clock.at(w.time), hooks: &hooks, order_override: None };
+        global::run(&mut w, &ctx);
+        assert!(w.global_intents.is_empty());
+        assert_eq!(w.market.orders[0].obj.get(Atom::intern("remainingAmount")), Some(&Val::Num(2.0)));
+        assert_eq!(w.market.money.len(), 2);
+        assert_eq!(w.users[0].doc.get(Atom::intern("money")), Some(&Val::Num(10000.0)));
+        assert_eq!(w.users[1].doc.get(Atom::intern("money")), Some(&Val::Num(2000.0)));
+        for (user, stock) in w.users.iter().zip([1.0, 2.0]) {
+            let resources = user.doc.get(Atom::intern("resources")).and_then(Val::as_obj).unwrap();
+            assert_eq!(resources.get(Atom::intern("cpuUnlock")), Some(&Val::Num(stock)));
+        }
+        w.time += 1;
+    }
+}
+
+#[test]
+fn replay_rejects_unsupported_or_incomplete_input() {
+    for collection in [
+        r#"{"name":"rooms.intents","data":[{"room":"W2N3","users":{}}]}"#,
+        r#"{"name":"users.intents","data":[{"user":"unknown","intents":{}}]}"#,
+        r#"{"name":"users.intents","data":[{"user":"buyer","intents":null}]}"#,
+        r#"{"name":"users.intents","data":[{"user":"buyer","intents":{"deal":[null]}}]}"#,
+        r#"{"name":"users.intents","data":[null]}"#,
+        r#"{"name":"users.intents","data":{}}"#,
+        r#"{"name":"users.intents","data":[]},{"name":"users.intents","data":[]}"#,
+        r#"{"name":"rooms.objects","data":[{"_id":"stray","room":"W2N3"}]}"#,
+    ] {
+        let data = format!(r#"{{"collections":[{{"name":"users","data":[{{"_id":"buyer"}}]}},{collection}]}}"#);
+        assert!(import(&data, &opts()).is_ok(), "{collection}");
+        assert!(engine::loki::import_for_replay(&data, &opts()).is_err(), "{collection}");
+    }
+}
