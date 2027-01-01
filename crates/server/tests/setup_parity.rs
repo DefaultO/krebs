@@ -75,6 +75,39 @@ fn probes(name: &str, bot: &str, ticks: u32, on: bool) -> Vec<String> {
     bench(&dir.0, on, ticks, &["--bots", "1", "--world", "2x2", "--bot", main.to_str().unwrap()])
 }
 
+#[test]
+fn room_terrain_reads_the_outer_wall_ring() {
+    // The 2x2 world ends at W10N10. The terrain blob adds the west and north neighbours only
+    let bot = r#"
+        module.exports.loop = () => {
+            const west = Game.map.getRoomTerrain('W11N10').getRawBuffer();
+            const north = new Room.Terrain('W10N11');
+            console.log('probe', west.length, west.every(t => t === TERRAIN_MASK_WALL), north.get(49, 49),
+                Game.map.getTerrainAt(0, 0, 'W11N10'), Game.map.getTerrainAt(0, 0, 'W11N11') === undefined);
+        };
+    "#;
+    assert_eq!(probes_both("terrain-ring", bot, 1), ["2500 true 1 wall true"]);
+}
+
+#[test]
+fn pathfinder_checks_the_outer_wall_ring_on_an_inward_path() {
+    let bot = r#"
+        module.exports.loop = () => {
+            const calls = [], costs = new PathFinder.CostMatrix();
+            for (let x = 0; x <= 3; x++) costs.set(x, 22, 1);
+            const result = PathFinder.search(new RoomPosition(0, 22, 'W10N10'), new RoomPosition(3, 22, 'W10N10'), {
+                maxRooms: 2,
+                roomCallback(room) {
+                    calls.push(room);
+                    if (room === 'W10N10') return costs;
+                }
+            });
+            console.log('probe', result.incomplete, result.cost, calls.join(','));
+        };
+    "#;
+    assert_eq!(probes_both("pathfinder-ring", bot, 1), ["false 3 W10N10,W11N10"]);
+}
+
 /// The same lines both ways round.
 fn probes_both(name: &str, bot: &str, ticks: u32) -> Vec<String> {
     let (off, on) = (probes(name, bot, ticks, false), probes(name, bot, ticks, true));
