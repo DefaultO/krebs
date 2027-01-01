@@ -415,16 +415,18 @@ fn valid_global_queue(name: &str, value: &Val) -> bool {
 /// Accept built-in market and power commands with stored field types.
 /// Treat queued `users.intents` as API submissions. Within each user they precede the runner in file order.
 /// The next global stage consumes them. Saving or exporting before that stage loses the queue.
+/// Accept `rooms.intents` only for stored directional creep moves in active rooms.
+/// The next runner save merges fresh commands over them. Saving or forking first drops queued commands.
 /// Use [`import`] for normal saves, where executing stale commands would be unsafe
 pub fn import_for_replay(text: &str, opts: &ImportOpts) -> Result<World, String> {
     let mut db = Db::parse_collections(text, true)?;
     upgrade(&mut db, opts.now_ms)?;
-    if !db.docs("rooms.intents").is_empty() {
-        return Err("replay: pending rooms.intents are unsupported".into());
-    }
     let (mut w, report) = build(&db, None, opts)?;
     if report.orphan_objects != 0 {
         return Err(format!("replay: {} objects without a room", report.orphan_objects));
+    }
+    for (i, (_, doc)) in db.docs("rooms.intents").iter().enumerate() {
+        replay_room(&mut w, doc).map_err(|error| format!("rooms.intents[{i}]: {error}"))?;
     }
     for (i, (_, doc)) in db.docs("users.intents").iter().enumerate() {
         let user = str_of(doc, "user").and_then(Id::new).and_then(|id| w.user_ids.get(&id)).copied()
@@ -440,6 +442,55 @@ pub fn import_for_replay(text: &str, opts: &ImportOpts) -> Result<World, String>
         w.global_intents.push(crate::world::GlobalIntentsDoc { user, from_api: true, arrival, intents: intents.clone() });
     }
     Ok(w)
+}
+
+fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
+    use crate::intents::{RoomIntents, UserRoomIntents};
+
+    if doc.iter().any(|(k, v)| match k.as_str() {
+        "room" | "users" => false,
+        "_id" => v.as_str().is_none_or(str::is_empty),
+        _ => true,
+    }) {
+        return Err("unsupported room fields");
+    }
+    let room = str_of(doc, "room").and_then(|name| w.meta.by_name(name)).ok_or("unknown room")?;
+    if !w.active.contains(room) || w.replay_rooms.contains_key(&room) {
+        return Err("inactive or duplicate room");
+    }
+    let entries = doc.get(key("users")).and_then(Val::as_obj).filter(|o| !o.is_empty()).ok_or("expected users")?;
+    let mut users = Vec::new();
+    for (uid, entry) in entries.iter() {
+        let user = Id::new(uid.as_str()).filter(|id| *id != Id::EMPTY)
+            .and_then(|id| w.user_ids.get(&id)).copied().ok_or("unknown user")?;
+        let stored = entry.as_obj().filter(|o| o.len() == 1).and_then(|o| o.get(key("objects")))
+            .and_then(Val::as_obj).filter(|o| !o.is_empty()).ok_or("expected only stored objects")?;
+        let mut objects = Vec::new();
+        for (id, value) in stored.iter() {
+            if matches!(id.as_str(), "" | "room") {
+                return Err("expected a creep id");
+            }
+            let loc = Id::new(id.as_str()).and_then(|id| w.index.objects.get(&id))
+                .filter(|loc| loc.room == room && loc.owner == Some(user)).ok_or("unknown or unowned object")?;
+            let docs = &w.rooms[room as usize].objects;
+            let i = docs.binary_search_by_key(&loc.seq, |d| d.seq).map_err(|_| "missing object")?;
+            if docs[i].id().as_str() != id.as_str() || str_of(&docs[i].obj, "type") != Some("creep") {
+                return Err("expected a creep");
+            }
+            let commands = value.as_obj().filter(|o| o.len() == 1).ok_or("expected one command")?;
+            let movement = commands.get(key("move")).and_then(Val::as_obj).ok_or("expected a move")?;
+            // A sanitized move(direction) stores the missing target as the string "undefined"
+            if movement.len() != 2 || str_of(movement, "id") != Some("undefined")
+                || !num_of(movement, "direction").is_some_and(|n| (1.0..=8.0).contains(&n) && n.fract() == 0.0)
+            {
+                return Err("expected a stored directional move");
+            }
+            objects.push((id.as_str().into(), commands.clone()));
+        }
+        users.push(UserRoomIntents { user, objects, manual: Vec::new() });
+    }
+    w.replay_rooms.insert(room, RoomIntents { users });
+    Ok(())
 }
 
 fn num_of(o: &Obj, k: &str) -> Option<f64> {
