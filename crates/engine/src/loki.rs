@@ -461,7 +461,8 @@ fn valid_global_queue(name: &str, value: &Val) -> bool {
 /// Accept built-in market and power commands with stored field types.
 /// Treat queued `users.intents` as API submissions. Within each user they precede the runner in file order.
 /// The next global stage consumes them. Saving or exporting before that stage loses the queue.
-/// In active rooms accept one stored directional creep move or tower repair per object.
+/// Accept one stored command per object in active rooms. Allow directional creep moves, tower repairs,
+/// and tower attacks or heals targeting same-room creeps with known owners
 /// The next runner save merges fresh commands over them. Saving or forking first drops queued commands.
 /// Use [`import`] for normal saves, where executing stale commands would be unsafe
 pub fn import_for_replay(text: &str, opts: &ImportOpts) -> Result<World, String> {
@@ -536,14 +537,17 @@ fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
                     }
                 }
                 "tower" => {
-                    let repair = commands.get(key("repair")).and_then(Val::as_obj).ok_or("expected a repair")?;
-                    // Tower.repair sends only an id. The sanitized x and y become null over JSON
-                    if repair.len() != 3 || repair.get(key("x")) != Some(&Val::Null) || repair.get(key("y")) != Some(&Val::Null) {
-                        return Err("expected a stored tower repair");
+                    let (action, intent) = commands.iter().next().unwrap();
+                    let intent = intent.as_obj().ok_or("expected a tower command")?;
+                    // The tower API sends only an id. The sanitized x and y become null over JSON
+                    if intent.len() != 3 || intent.get(key("x")) != Some(&Val::Null) || intent.get(key("y")) != Some(&Val::Null) {
+                        return Err("expected a stored tower command");
                     }
-                    let (target, _) = str_of(repair, "id").and_then(local_object).ok_or("missing repair target")?;
-                    if target.parse().ok().and_then(C::construction_cost).is_none() {
-                        return Err("expected a repairable structure");
+                    let (target, owner) = str_of(intent, "id").and_then(local_object).ok_or("missing tower target")?;
+                    match action.as_str() {
+                        "repair" if target.parse().ok().and_then(C::construction_cost).is_some() => {}
+                        "attack" | "heal" if target == "creep" && owner.is_some_and(|u| w.users[u as usize].id != Id::EMPTY) => {}
+                        _ => return Err("unsupported tower command or target"),
                     }
                 }
                 _ => return Err("expected a creep or tower"),

@@ -792,6 +792,70 @@ mod tests {
     }
 
     #[test]
+    fn replay_tower_combat_against_creeps() {
+        use crate::loki::{import, import_for_replay, ImportOpts};
+        use crate::processor::{install, process_room, TickCtx};
+
+        let opts = ImportOpts { seed: 7, profile: Profile::Private, now_ms: 1000, nominal_tick_ms: 1000 };
+        let db = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":10,"activeRooms":["W1N1"]}}]},
+            {"name":"users","data":[{"_id":"u"},{"_id":"v"}]},
+            {"name":"rooms","data":[{"_id":"W1N1","status":"normal"},{"_id":"W2N1","status":"normal"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"},{"room":"W2N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[
+                {"_id":"a","type":"tower","user":"u","room":"W1N1","x":10,"y":12,"store":{"energy":100}},
+                {"_id":"c","type":"creep","user":"v","room":"W1N1","name":"C","x":31,"y":12,"ageTime":200,
+                 "hits":200,"hitsMax":300,"fatigue":0,"store":{},
+                 "body":[{"type":"move","hits":0},{"type":"move","hits":100},{"type":"move","hits":100}]}]},
+            {"name":"rooms.intents","data":[{"room":"W1N1","users":{"u":{"objects":{
+                "a":{"attack":{"id":"c","x":null,"y":null}}
+            }}}}]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let (mut normal, report) = import(&db, &opts).unwrap();
+        assert_eq!(report.pending_intents, 1);
+        assert!(save_run(&mut normal, vec![]).buckets.is_empty());
+
+        // A stored heal wins over a later attack on the same tower
+        let heal = db.replace(r#""attack""#, r#""heal""#).replace(r#""user":"v""#, r#""user":"u""#);
+        for (data, fresh_attack, hits) in [(&db, false, 50.0), (&heal, true, 300.0)] {
+            let mut w = import_for_replay(data, &opts).unwrap();
+            let mut outs = Vec::new();
+            if fresh_attack {
+                let mut out = super::output(0, RunStatus::Done, None);
+                let j = Json::parse(r#"{"count":1,"intents":{"W1N1":{"a":{"attack":{"id":"c","x":null,"y":null}}}}}"#).unwrap();
+                out.intents = Some(crate::intents::parse_store_output(&j, &w.meta));
+                outs.push(out);
+            }
+            let mut saved = save_run(&mut w, outs);
+            let ctx = TickCtx {
+                time: w.time, vnow: w.clock.at(w.time), seed: w.seed, compat: &w.compat, config: &w.config,
+                meta: &w.meta, terrain: &w.terrain, access: &w.access, users: &w.users, user_ids: &w.user_ids,
+                hooks: &Default::default(), order_override: None,
+            };
+            let result = process_room(&ctx, 0, &w.rooms[0], saved.buckets.remove(&0).unwrap());
+            assert_eq!(result.crashed, None);
+            install(&mut w, vec![result]);
+            let docs = &w.rooms[0].objects;
+            assert_eq!(docs[1].obj.get(atom!("hits")), Some(&Val::Num(hits)));
+            assert_eq!(docs[0].obj.get(atom!("store")).and_then(Val::as_obj).unwrap().get(atom!("energy")), Some(&Val::Num(90.0)));
+            assert!(save_run(&mut w, vec![]).buckets.is_empty());
+        }
+        for bad in [
+            db.replace(r#""user":"u""#, r#""user":"v""#),
+            db.replace(r#""user":"v","room":"W1N1""#, r#""user":"v","room":"W2N1""#),
+            db.replace(r#""user":"v""#, r#""user":"absent""#),
+            db.replace(r#""id":"c""#, r#""id":3"#),
+            db.replace(r#""x":null,"#, ""),
+            heal.replace(r#""id":"c""#, r#""id":"a""#),
+            heal.replace(r#""y":null"#, r#""y":12"#),
+            heal.replace(r#""heal":"#, r#""attack":{},"heal":"#),
+        ] {
+            assert_ne!(bad, db);
+            assert!(import_for_replay(&bad, &opts).is_err_and(|e| e.starts_with("rooms.intents[0]:")));
+        }
+    }
+
+    #[test]
     fn replay_tower_repairs_keep_stored_order() {
         use crate::loki::{import, import_for_replay, ImportOpts};
         use crate::processor::{install, process_room, TickCtx};
