@@ -849,18 +849,6 @@ pub fn generate_rooms(spec: &WorldSpec, pool: &Pool, hooks: &EngineHooks) -> Vec
     })
 }
 
-/// common/index.js:183-193 calcWorldSize, incl. BUG-WORLDSIZE (`maxX = maxY = 0` to start, R row).
-fn calc_world_size(rooms: &[GeneratedRoom]) -> u32 {
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (i32::MAX, i32::MAX, 0, 0);
-    for r in rooms {
-        min_x = min_x.min(r.xy.x);
-        min_y = min_y.min(r.xy.y);
-        max_x = max_x.max(r.xy.x);
-        max_y = max_y.max(r.xy.y);
-    }
-    (max_x - min_x + 1).max(max_y - min_y + 1) as u32
-}
-
 /// A snapshot of a room nothing has touched yet: no flags, users, event log or map view.
 fn fresh_snapshot(info: Obj, objects: Vec<DocRef>, processed_at: u64) -> Arc<RoomSnapshot> {
     let draft = RoomDraft {
@@ -931,7 +919,12 @@ fn assemble_with_compat(spec: &WorldSpec, rooms: Vec<GeneratedRoom>, compat: pol
     let mut accessible = vec![0u64; rooms.len().div_ceil(64)];
     let mut status = HashMap::new();
     let mut walled = Vec::new();
-    let world_size = calc_world_size(&rooms);
+    // calcWorldSize starts both maxima at zero (BUG-WORLDSIZE). RoomsMeta stores the empty world's -Infinity as 0
+    let world_size = if rooms.is_empty() {
+        0
+    } else {
+        x1.max(0).abs_diff(x0).max(y1.max(0).abs_diff(y0)) + 1
+    };
 
     let mut metas = Vec::with_capacity(rooms.len());
     let mut packed = Vec::with_capacity(rooms.len());
@@ -1550,6 +1543,7 @@ mod tests {
     #[test]
     fn generate_room_cmd_into_an_empty_world() {
         let mut w = assemble(&spec(0..1, 0..1, 9), Vec::new());
+        assert_eq!(w.meta.world_size, 0);
         generate_room_cmd(&mut w, "W5N5", &GenRoomOpts::default(), &mut Rng::new(3)).unwrap();
         assert_eq!(room_idx(&w.meta, "W5N5"), Some(0));
         let direct = generate_room(&mut Rng::new(3), "W5N5".parse().unwrap(), [&[], &[], &[], &[]], &GenRoomOpts::default()).unwrap();
