@@ -298,13 +298,13 @@ fn load_state(cfg: &Config, spec: &Json, dir: &str) -> World {
 
 /// `--tile N`: the scenario's rooms and players N times side by side, in a grid `ceil(√N)` copies wide. Each copy moves
 /// by whole sectors (every room keeps its kind) and at least one walled room away from the next, and gets its own
-/// ids (copy k in the first two hex digits of every 24-digit id) and usernames (`name_k` from the second copy on),
-/// rewritten in rooms and players, including Memory and flag names. Code paths stay fixed. The first copy starts at its
+/// ids (copy k in the first two hex digits of every 24-digit id) and usernames (`name_k` from the second copy on).
+/// Room names and ids move in Memory and flag names too. Code paths stay fixed. The first copy starts at its
 /// sector's corner (E10S30 becomes E0S0): bots that read room numbers as two digits need every copy
 /// below 100, so at most a 3×3 grid of a 21-room-wide region.
 fn tile(sc: &Json, copies: usize) -> Result<Json, String> {
     let rooms = sc.get("rooms").and_then(Json::as_array).ok_or("no rooms")?;
-    let mut players = sc.get("players").and_then(Json::as_array).cloned().unwrap_or_default();
+    let players = sc.get("players").and_then(Json::as_array).map_or(&[][..], |p| p.as_slice());
     if copies > 256 {
         return Err("--tile: at most 256 copies".into());
     }
@@ -323,29 +323,75 @@ fn tile(sc: &Json, copies: usize) -> Result<Json, String> {
     // the span plus one gap room, in whole sectors
     let (step_x, step_y) = ((x1 - x0 + 11) / 10 * 10, (y1 - y0 + 11) / 10 * 10);
     let cols = (1..).find(|c| c * c >= copies).unwrap_or(1);
-    let names: Vec<String> = players.iter().filter_map(|p| p.get("username").and_then(Json::as_str)).map(String::from).collect();
+    use std::collections::{HashMap, HashSet};
     let letters = (if west { b'W' } else { b'E' }, if north { b'N' } else { b'S' });
-    // Code paths are relative to the scenario file and can contain room names, ids or usernames
-    let paths: Vec<_> = players.iter_mut().map(|p| {
-        let Json::Obj(fields) = p else { return None };
-        fields.iter().position(|(k, _)| k == "code").map(|i| (i, fields.remove(i)))
-    }).collect();
-    let text = Json::Arr(vec![Json::Arr(rooms.clone()), Json::Arr(players)]).stringify();
+    // Keep literal bot paths and usernames out of the room and id transformation
+    let mut template = players.to_vec();
+    for player in &mut template {
+        for key in ["code", "username"] {
+            if let Some(Json::Str(literal)) = player.get_mut(key) {
+                literal.clear();
+            }
+        }
+    }
+    let text = Json::Arr(vec![Json::Arr(rooms.clone()), Json::Arr(template)]).stringify();
     let (mut all_rooms, mut all_players) = (Vec::new(), Vec::new());
+    let mut used_names = HashSet::new();
+    let mut used_ids = HashSet::new();
+    let mut next_id = 0;
     for k in 0..copies {
         let dx = step_x * (k % cols) as i32 - (x0 - x0 % 10);
         let dy = step_y * (k / cols) as i32 - (y0 - y0 % 10);
-        let mut t = rename_ids(&move_rooms(&text, letters, dx, dy), k);
-        if k > 0 {
-            for n in &names {
-                t = t.replace(&format!("\"{n}\""), &format!("\"{n}_{k}\""));
+        let t = rename_ids(&move_rooms(&text, letters, dx, dy), k);
+        let Ok(Json::Arr(mut parts)) = Json::parse(&t) else { return Err("--tile: the rewritten scenario is not JSON".into()) };
+        let (Some(Json::Arr(mut p)), Some(Json::Arr(mut r))) = (parts.pop(), parts.pop()) else { return Err("--tile: no rooms".into()) };
+        let suffix = |name: &str| if k == 0 { name.to_string() } else { format!("{name}_{k}") };
+        let mut aliases = HashMap::new();
+        for (source, copy) in players.iter().zip(&mut p) {
+            if let (Some(name), Some(slot)) = (source.get("username").and_then(Json::as_str), copy.get_mut("username")) {
+                let name = suffix(name);
+                if !used_names.insert(name.to_lowercase()) {
+                    return Err(format!("--tile: duplicate username {name:?}"));
+                }
+                *slot = Json::Str(name);
+            }
+            if let (Some(code), Some(slot)) = (source.get("code"), copy.get_mut("code")) {
+                slot.clone_from(code);
+            }
+            // Short scenario ids such as "u1" need distinct owners too. Full ids go through rename_ids
+            if let (Some(id), Some(slot)) = (source.get("id").and_then(Json::as_str), copy.get_mut("id")) {
+                if !id.is_empty() && id.len() < 24 {
+                    let mut alias = suffix(id);
+                    // The suffix may exceed Id's 24 bytes or collide with a player in the first copy
+                    while k > 0 && (alias.len() > 24 || used_ids.contains(&alias)) {
+                        alias = format!("tile{next_id}");
+                        next_id += 1;
+                    }
+                    used_ids.insert(alias.clone());
+                    aliases.insert(id, alias.clone());
+                    *slot = Json::Str(alias);
+                }
             }
         }
-        let Ok(Json::Arr(mut parts)) = Json::parse(&t) else { return Err("--tile: the rewritten scenario is not JSON".into()) };
-        let (Some(Json::Arr(mut p)), Some(Json::Arr(r))) = (parts.pop(), parts.pop()) else { return Err("--tile: no rooms".into()) };
-        for (player, path) in p.iter_mut().zip(&paths) {
-            if let (Json::Obj(fields), Some((i, code))) = (player, path) {
-                fields.insert((*i).min(fields.len()), code.clone());
+        if !aliases.is_empty() {
+            let owner = |source: &Json, copy: &mut Json, key: &str| {
+                let alias = source.get(key).and_then(Json::as_str).and_then(|id| aliases.get(id));
+                if let (Some(id), Some(slot)) = (alias, copy.get_mut(key)) {
+                    *slot = Json::Str(id.clone());
+                }
+            };
+            for (source, copy) in rooms.iter().zip(&mut r) {
+                let (Some(Json::Arr(before)), Some(Json::Arr(after))) = (source.get("objects"), copy.get_mut("objects")) else { continue };
+                for (object, tiled) in before.iter().zip(after) {
+                    for key in ["user", "bindUser", "userSummoned"] {
+                        owner(object, tiled, key);
+                    }
+                    for key in ["reservation", "sign", "structure"] {
+                        if let (Some(nested), Some(slot)) = (object.get(key), tiled.get_mut(key)) {
+                            owner(nested, slot, "user");
+                        }
+                    }
+                }
             }
         }
         all_rooms.extend(r);
@@ -682,6 +728,64 @@ mod tests {
             )
         );
         assert!(super::tile(&Json::parse(r#"{"rooms":[{"name":"E1S1"},{"name":"W1S1"}]}"#).unwrap(), 2).is_err());
+    }
+
+    #[test]
+    fn tile_keeps_usernames_out_of_scenario_fields() {
+        use util::json::Json;
+        let sc = Json::parse(
+            r#"{"rooms":[{"name":"E11S31","objects":[
+                {"type":"spawn","user":"cpu","store":{"energy":100}},
+                {"type":"controller","bindUser":"cpu","sign":{"user":"cpu","text":"spawn"}}]}],
+                "players":[{"username":"cpu","id":"cpu","cpu":83},{"username":"spawn","id":"aaaaaaaaaaaaaaaaaaaaaaaa"},
+                {"username":"objects","id":"bbbbbbbbbbbbbbbbbbbbbbbb"},{"username":"E11S31","id":"cccccccccccccccccccccccc"}]}"#,
+        )
+        .unwrap();
+        let tiled = super::tile(&sc, 2).unwrap();
+        let players = tiled.get("players").unwrap();
+        let cpu = players.at(4).unwrap();
+        assert_eq!(cpu.get("cpu").and_then(Json::as_f64), Some(83.0));
+        assert_eq!(cpu.get("username").and_then(Json::as_str), Some("cpu_1"));
+        assert_eq!(cpu.get("id").and_then(Json::as_str), Some("cpu_1"));
+        assert_eq!(players.at(3).unwrap().get("username").and_then(Json::as_str), Some("E11S31"));
+        assert_eq!(players.at(7).unwrap().get("username").and_then(Json::as_str), Some("E11S31_1"));
+        let objects = tiled.get("rooms").unwrap().at(1).unwrap().get("objects").unwrap();
+        assert_eq!(objects.at(0).unwrap().stringify(), r#"{"type":"spawn","user":"cpu_1","store":{"energy":100}}"#);
+        assert_eq!(objects.at(1).unwrap().stringify(), r#"{"type":"controller","bindUser":"cpu_1","sign":{"user":"cpu_1","text":"spawn"}}"#);
+    }
+
+    #[test]
+    fn tile_maps_owners_before_room_names_can_overlap() {
+        use util::json::Json;
+        let sc = Json::parse(
+            r#"{"rooms":[{"name":"E11S31","objects":[{"user":"E11S31"},{"user":"E1S1","reservation":{"user":"u3"}}]}],
+                "players":[{"username":"E11S31","id":"E11S31"},{"username":"E1S1","id":"E1S1"},{"username":"Bob","id":"u3"}]}"#,
+        )
+        .unwrap();
+        let tiled = super::tile(&sc, 2).unwrap();
+        let rooms = tiled.get("rooms").unwrap();
+        assert_eq!(rooms.at(0).unwrap().get("objects"), sc.get("rooms").unwrap().at(0).unwrap().get("objects"));
+        assert_eq!(rooms.at(1).unwrap().get("objects").unwrap().stringify(), r#"[{"user":"E11S31_1"},{"user":"E1S1_1","reservation":{"user":"u3_1"}}]"#);
+        let clash = Json::parse(r#"{"rooms":[{"name":"E1S1"}],"players":[{"username":"Bob"},{"username":"BOB_1"}]}"#).unwrap();
+        assert!(super::tile(&clash, 2).unwrap_err().contains("duplicate username"));
+    }
+
+    #[test]
+    fn tile_keeps_short_ids_distinct_within_the_id_limit() {
+        use util::json::Json;
+        let sc = Json::parse(
+            r#"{"rooms":[{"name":"E11S31","objects":[{"user":"E11S31"},{"user":"01234567890123456789012"}]}],
+                "players":[{"id":"E11S31"},{"id":"E11S31_1"},{"id":"tile0"},{"id":"01234567890123456789012"}]}"#,
+        )
+        .unwrap();
+        let tiled = super::tile(&sc, 2).unwrap();
+        let players = tiled.get("players").and_then(Json::as_array).unwrap();
+        let ids: Vec<_> = players.iter().map(|p| p.get("id").and_then(Json::as_str).unwrap()).collect();
+        assert!(ids.iter().all(|id| engine::doc::Id::new(id).is_some()));
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 8);
+        let objects = tiled.get("rooms").unwrap().at(1).unwrap().get("objects").unwrap();
+        assert_eq!(objects.at(0).unwrap().get("user").and_then(Json::as_str), Some(ids[4]));
+        assert_eq!(objects.at(1).unwrap().get("user").and_then(Json::as_str), Some(ids[7]));
     }
 
     #[test]
