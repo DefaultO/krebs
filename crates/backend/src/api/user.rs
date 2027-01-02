@@ -801,7 +801,7 @@ fn parse_int(v: Option<&Json>) -> f64 {
 }
 
 pub(crate) fn segment_id(v: Option<&Json>) -> Option<u8> {
-    let id = parse_int(v);
+    let id = engine::live::parse_int(&engine::live::V::str(&to_string(v)));
     (!id.is_nan() && (0.0..=99.0).contains(&id)).then_some(id as u8)
 }
 
@@ -1335,6 +1335,22 @@ mod tests {
         assert_eq!(f.get("user").unwrap().stringify(), r##"{"_id":"a11ce0000000001","username":"alice","badge":{"type":1,"color1":"#ff0000","color2":"#00ff00","color3":"#0000ff","param":0,"flip":false},"gcl":1000,"steam":{"id":"7656"}}"##);
         assert_eq!(err(&fake::run(stats, &ctx, "GET", "/x?interval=7", "").1), Some("invalid params"));
         assert_eq!(fake::run(stats, &ctx, "GET", "/x?interval=8.9", "").1.stringify(), r#"{"ok":1,"stats":{}}"#);
+    }
+
+    #[test]
+    fn segment_ids_with_hex_prefixes_do_not_alias_zero() {
+        let (ctx, h) = fake::ctx(Some(fake::ALICE));
+        let post = |body: &str| fake::run(memory_segment_post, &ctx, "POST", "/x", body).1;
+        let get = |id: &str| fake::run(memory_segment_get, &ctx, "GET", &format!("/x?segment={id}"), "").1;
+        assert_eq!(post(r#"{"segment":0,"data":"keep"}"#).stringify(), r#"{"ok":1}"#);
+        assert_eq!(post(r#"{"segment":"0x10","data":"new"}"#).stringify(), r#"{"ok":1}"#);
+        assert_eq!(get("16").stringify(), r#"{"ok":1,"data":"new"}"#);
+        assert_eq!(get("%20%2B0X10tail"), get("16"));
+        assert_eq!(err(&post(r#"{"segment":"0x64","data":"invalid"}"#)), Some("invalid segment ID"));
+        assert_eq!(err(&get("0x")), Some("invalid segment ID"));
+        assert_eq!(get("0").stringify(), r#"{"ok":1,"data":"keep"}"#);
+        drop(ctx);
+        h.join().unwrap();
     }
 
     /// Review regressions: non-string branch, segment without data, steam without id, respawn reopening rooms.
