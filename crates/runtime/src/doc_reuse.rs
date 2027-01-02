@@ -51,6 +51,7 @@ impl DocCache {
         int(&mut out, self.generation as f64);
         self.generation += 1;
         let mut next: HashMap<RoomIdx, Held> = HashMap::with_capacity(self.rooms.len());
+        let mut fresh = Vec::new();
         for (i, (b, r)) in blobs.iter().zip(rooms).enumerate() {
             let (Some(b), Some(r)) = (b, r) else { continue };
             // A blob that is only its text, or a room listed twice: parsed whole.
@@ -68,7 +69,6 @@ impl DocCache {
             out.push(',');
             out.push_str(&b.info);
             out.push_str(",[");
-            let mut fresh = Vec::new();
             let (mut k, mut run) = (0, None::<(usize, usize)>);
             let held = &prev.docs;
             for d in b.docs.iter() {
@@ -103,7 +103,7 @@ impl DocCache {
                 out.pop();
             }
             out.push(']');
-            for d in fresh {
+            for d in fresh.drain(..) {
                 out.push(',');
                 out.push_str(d.json());
             }
@@ -144,6 +144,19 @@ mod tests {
 
     fn blob(info: &str, docs: &[DocRef]) -> RoomBlob {
         RoomBlob::new(info.into(), docs.into())
+    }
+
+    #[test]
+    fn fresh_docs_belong_to_one_room() {
+        let a = doc(1, r#"{"_id":"a","type":"creep"}"#);
+        let b = doc(2, r#"{"_id":"b","type":"road"}"#);
+        let c = doc(3, r#"{"_id":"c","type":"spawn"}"#);
+        let blobs = [a.clone(), b, c.clone()].map(|d| Some(blob("{}", &[d])));
+        let rooms = [Some(7), Some(8), Some(9)];
+        let mut cache = DocCache::default();
+        assert_eq!(cache.plan(&blobs, &rooms), "[0]");
+        let want = format!("[1,[0,{{}},[-2],{}],[1,{{}},[0,1]],[2,{{}},[-4],{}]]", a.json(), c.json());
+        assert_eq!(cache.plan(&blobs, &rooms), want);
     }
 
     #[test]
