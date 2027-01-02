@@ -464,6 +464,8 @@ fn valid_global_queue(name: &str, value: &Val) -> bool {
 /// In active rooms accept one stored directional creep move or tower repair per object.
 /// The next runner save merges fresh commands over them. Saving or forking first drops queued commands.
 /// Use [`import`] for normal saves, where executing stale commands would be unsafe
+///
+/// Keep unpadded terrain until regeneration when the cache matches every normal room in order
 pub fn import_for_replay(text: &str, opts: &ImportOpts) -> Result<World, String> {
     let (mut db, ranks) = Db::parse_collections(text, true)?;
     upgrade(&mut db, opts.now_ms)?;
@@ -487,7 +489,72 @@ pub fn import_for_replay(text: &str, opts: &ImportOpts) -> Result<World, String>
         let arrival = u32::try_from(i).map_err(|_| "too many users.intents")?;
         w.global_intents.push(crate::world::GlobalIntentsDoc { user, from_api: true, arrival, intents: intents.clone() });
     }
+    if !resume_room_terrain(&db)
+        && w.rooms.iter().all(|r| str_of(&r.info, "status") == Some("normal"))
+        && room_only_terrain(&db, &w.meta)
+    {
+        Arc::get_mut(&mut w.terrain).expect("new replay world").use_room_terrain();
+    }
     Ok(w)
+}
+
+fn resume_room_terrain(db: &Db) -> bool {
+    let meta = db.env.as_ref().and_then(|e| e.get(key("chitin"))).and_then(Val::as_obj);
+    matches!(meta.and_then(|m| m.get(key("roomTerrainOnly"))), Some(Val::Bool(true)))
+}
+
+// The driver reads the stored cache. Some replay fixtures contain just the rooms, without the generated wall ring.
+// Recognize only complete, ordered copies of the live terrain. Other caches keep the existing rebuild path
+fn room_only_terrain(db: &Db, meta: &RoomsMeta) -> bool {
+    let Some(data) = db.env.as_ref().and_then(|env| str_of(env, "terrainData")) else { return false };
+    let tiles = db.docs("rooms.terrain");
+    let n = meta.rooms.len();
+    let limit = n.saturating_mul(4096);
+    if n == 0 || tiles.len() != n || data.len() > limit {
+        return false;
+    }
+    for (room, (_, tile)) in meta.rooms.iter().zip(tiles) {
+        if str_of(tile, "room") != Some(&*room.name) || room.xy.to_string() != *room.name {
+            return false;
+        }
+    }
+    let Some(bytes) = util::base64::decode(data) else { return false };
+    let Ok(raw) = util::deflate::zlib_decompress(&bytes, limit) else { return false };
+    drop(bytes);
+    let Ok(text) = std::str::from_utf8(&raw) else { return false };
+    if let Some(matches) = compact_terrain(text, tiles) {
+        return matches;
+    }
+    let Ok(Json::Arr(rows)) = Json::parse(text) else { return false };
+    rows.len() == n && rows.iter().zip(tiles).all(|(row, (_, tile))| {
+        row.get("room").and_then(Json::as_str) == str_of(tile, "room")
+            && row.get("terrain").and_then(Json::as_str) == str_of(tile, "terrain")
+    })
+}
+
+// The names are canonical and build validated the live tiles as 2500 digits. Compare compact rows
+// without copying the inflated cache into a JSON tree. Leave other spellings and fields to Json::parse
+fn compact_terrain(mut text: &str, tiles: &[(f64, Obj)]) -> Option<bool> {
+    text = text.strip_prefix('[')?.strip_suffix(']')?;
+    for (i, (_, tile)) in tiles.iter().enumerate() {
+        if i != 0 {
+            text = text.strip_prefix(',')?;
+        }
+        let name = str_of(tile, "room")?;
+        let terrain = str_of(tile, "terrain")?;
+        text = text.strip_prefix("{\"room\":\"")?.strip_prefix(name)?.strip_prefix("\",\"terrain\":\"")?;
+        let (cached, rest) = text.split_at_checked(terrain.len())?;
+        text = rest.strip_prefix("\"}").or_else(|| rest.strip_prefix("\",\"type\":\"terrain\"}"))?;
+        if cached != terrain {
+            // A quote or escape here could hide a later duplicate key
+            return cached.bytes().all(|b| b.is_ascii_digit()).then_some(false);
+        }
+    }
+    match text {
+        "" => Some(true),
+        rest if rest.starts_with(',') => Some(false),
+        _ => None,
+    }
 }
 
 fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
@@ -670,6 +737,7 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
         }
         metas.push(RoomMeta { name: name.into(), xy, removed: false });
     }
+    let native_terrain = terrain.is_some();
     let mut terrains: Vec<Option<RoomTerrain>> = match terrain {
         Some(t) if t.len() == metas.len() => t.into_iter().map(Some).collect(),
         Some(t) => return Err(format!("terrain for {} rooms, {} rooms", t.len(), metas.len())),
@@ -737,7 +805,11 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
     let profile = meta_val("profile").and_then(|v| v.as_str().and_then(Profile::parse)).unwrap_or(opts.profile);
     let rooms_meta = RoomsMeta::new(metas);
     let mut terrain = TerrainStore::new(packed);
-    terrain.set_blob(&rooms_meta, &walled);
+    if matches!(meta_val("roomTerrainOnly"), Some(Val::Bool(true))) && (native_terrain || room_only_terrain(db, &rooms_meta)) {
+        terrain.use_room_terrain();
+    } else {
+        terrain.set_blob(&rooms_meta, &walled);
+    }
 
     // market (creation order)
     let doc_list = |coll: &str, seq_of: &mut dyn FnMut(f64) -> u64| -> Arc<[DocRef]> { db.docs(coll).iter().map(|(l, d)| Doc::new(seq_of(*l), d.clone())).collect() };
@@ -867,10 +939,20 @@ fn obj_json(o: &Obj) -> String {
     s
 }
 
+fn room_only_view(v: &WorldView) -> bool {
+    // openRoom and closeRoom change metadata, whereas updateTerrainData replaces the store
+    v.terrain.room_only_replay && !v.meta.rooms.iter().any(|m| m.removed)
+}
+
 /// `updateTerrainData` (TERRAIN-WORLD-BLOB): base64(zlib(JSON of `{room, terrain}` in blob order)).
 fn terrain_data(v: &WorldView) -> String {
     let mut text = String::from("[");
-    for (i, (xy, src)) in crate::mapgen::terrain_blob(&v.meta, &v.rooms).into_iter().enumerate() {
+    let entries = if room_only_view(v) {
+        v.meta.rooms.iter().enumerate().map(|(i, room)| (room.xy, Some(i as RoomIdx))).collect()
+    } else {
+        crate::mapgen::terrain_blob(&v.meta, &v.rooms)
+    };
+    for (i, (xy, src)) in entries.into_iter().enumerate() {
         if i > 0 {
             text.push(',');
         }
@@ -946,7 +1028,7 @@ fn env_head(v: &WorldView, derived: bool) -> Obj {
 /// What only chitin needs to resume exactly (env key `chitin`).
 fn chitin_meta(v: &WorldView, profile: Profile) -> Json {
     let p = &v.persist;
-    Json::Obj(vec![
+    let mut fields = vec![
         ("format".into(), Json::Num(1.0)),
         ("worldSeed".into(), Json::Str(p.seed.to_string())),
         ("profile".into(), Json::Str(profile.name().into())),
@@ -961,7 +1043,11 @@ fn chitin_meta(v: &WorldView, profile: Profile) -> Json {
         ("idCounter".into(), Json::Num(p.id_counter as f64)),
         ("nextSeq".into(), Json::Num(p.next_seq as f64)),
         ("mods".into(), Json::Arr(p.mods.iter().map(|m| Json::Str(m.to_string())).collect())),
-    ])
+    ];
+    if room_only_view(v) {
+        fields.push(("roomTerrainOnly".into(), Json::Bool(true)));
+    }
+    Json::Obj(fields)
 }
 
 /// The env keys `import` reads but the users' (native store): `env_data` without the derived keys.
@@ -1192,5 +1278,52 @@ mod tests {
         assert_eq!(lon_lat("W10N5"), Some(("10", "5")));
         assert_eq!(lon_lat("W10N5x"), None);
         assert_eq!(parse_int(" 42abc"), 42.0);
+    }
+
+    #[test]
+    fn replay_keeps_explicit_room_terrain_until_regeneration() {
+        let opts = ImportOpts { seed: 1, profile: Profile::Private, now_ms: 1, nominal_tick_ms: 1000 };
+        let plain = "0".repeat(2500);
+        let from_rows = |rows: &str| {
+            let blob = util::base64::encode(&util::deflate::zlib_compress(rows.as_bytes()));
+            r#"{"collections":[
+                {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"terrainData":"BLOB"}}]},
+                {"name":"rooms","data":[{"_id":"E0N6","status":"normal"}]},
+                {"name":"rooms.terrain","data":[{"room":"E0N6","terrain":"PLAIN"}]}
+            ]}"#.replace("PLAIN", &plain).replace("BLOB", &blob)
+        };
+        let fixture = |name: &str, tiles: &str| from_rows(&format!(r#"[{{"room":"{name}","terrain":"{tiles}"}}]"#));
+        let text = fixture("E0N6", &plain);
+        let padded = |w: &World| w.terrain.blob_only("E0N7").is_some();
+        assert!(padded(&import(&text, &opts).unwrap().0));
+        assert!(padded(&import_for_replay(&fixture("E0N5", &plain), &opts).unwrap()));
+        assert!(padded(&import_for_replay(&fixture("E0N6", &"2".repeat(2500)), &opts).unwrap()));
+        let last_good = format!(r#"[{{"room":"E0N6","terrain":"x","terr\u0061in":"\u0030{}"}}]"#, &plain[1..]);
+        let last_bad = format!(r#"[{{"room":"E0N6","terrain":"{plain}","terr\u0061in":"x"}}]"#);
+        assert!(!padded(&import_for_replay(&from_rows(&last_good), &opts).unwrap()));
+        assert!(padded(&import_for_replay(&from_rows(&last_bad), &opts).unwrap()));
+        // An escaped quote at the end of the apparent row can hide another terrain key
+        let quoted = format!(r#"[{{"room":"E0N6","terrain":"{}\"}}","terrain":"{plain}"}}]"#, &plain[1..]);
+        assert_eq!(compact_terrain(&quoted, Db::parse(&text).unwrap().docs("rooms.terrain")), None);
+
+        let mut w = import_for_replay(&text, &opts).unwrap();
+        assert!(!padded(&w));
+        assert_eq!(w.terrain.heap_mb(), 2500.0 / 1048576.0);
+        let view = w.view();
+        let saved = export(&view, Profile::Private);
+        let db = Db::parse(&saved).unwrap();
+        let data = util::base64::decode(str_of(db.env.as_ref().unwrap(), "terrainData").unwrap()).unwrap();
+        let rows = util::deflate::zlib_decompress(&data, 10000).unwrap();
+        assert_eq!(std::str::from_utf8(&rows).unwrap(), format!(r#"[{{"room":"E0N6","terrain":"{plain}"}}]"#));
+        assert!(!padded(&import(&saved, &opts).unwrap().0));
+
+        assert!(crate::mapgen::close_room(&mut w, "E0N6"));
+        let closed = export(&w.view(), Profile::Private);
+        let (mut w, _) = import(&closed, &opts).unwrap();
+        assert_eq!(w.terrain.raw(0)[0], 0);
+        crate::mapgen::update_terrain_data_cmd(&mut w);
+        assert_eq!(w.terrain.raw(0)[0], 1);
+        assert!(padded(&w));
+        assert!(view.terrain.blob_only("E0N7").is_none());
     }
 }
