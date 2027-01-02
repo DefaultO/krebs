@@ -467,7 +467,7 @@
                 obj = register._objects[i] = new Creep(i);
                 addToRegister(register, 'creeps', obj, object, room);
                 registered = register.creeps[i];
-                if (runtimeData.userObjects[i]) {
+                if (object.user == runtimeData.user._id) {
                     if (game.creeps[registered.name]) {
                         registered.suicide();
                     }
@@ -499,7 +499,7 @@
                 var inStructures = addStructureToRegister(register, obj, object, room) === i;
 
                 if (obj instanceof OwnedStructure) {
-                    if (runtimeData.userObjects[i]) {
+                    if (object.user == runtimeData.user._id) {
                         registered = inStructures ? obj : register.structures[i];
                         game.structures[registered.id] = registered;
                     }
@@ -516,7 +516,7 @@
                     addToRegister(register, 'spawns', obj, object, room);
                     registered = register.spawns[i];
 
-                    if (runtimeData.userObjects[i]) {
+                    if (object.user == runtimeData.user._id) {
                         game.spawns[registered.name] = registered;
                     }
 
@@ -574,11 +574,11 @@
 
                 if (type == 'constructionSite') {
                     obj = register._objects[i] = new ConstructionSite(i);
-                    if (runtimeData.userObjects[i]) {
+                    if (object.user == runtimeData.user._id) {
                         game.constructionSites[obj.id] = obj;
-                        if (!register.byRoom[runtimeData.userObjects[i].room]) {
-                            register.byRoom[runtimeData.userObjects[i].room] = {};
-                            populateRegister(register.byRoom[runtimeData.userObjects[i].room], true);
+                        if (!register.byRoom[object.room]) {
+                            register.byRoom[object.room] = {};
+                            populateRegister(register.byRoom[object.room], true);
                         }
                     }
 
@@ -624,7 +624,7 @@
                     obj = register._objects[i] = new Creep(i);
                     addObjectToRegister(register, 'creeps', obj, object);
                     registered = register.creeps[i];
-                    if (runtimeData.userObjects[i]) {
+                    if (object.user == runtimeData.user._id) {
                         if (game.creeps[registered.name]) {
                             registered.suicide();
                         }
@@ -655,7 +655,7 @@
                     addObjectToRegister(register, 'structures', obj, object);
 
                     if (obj instanceof OwnedStructure) {
-                        if (runtimeData.userObjects[i]) {
+                        if (object.user == runtimeData.user._id) {
                             registered = register.structures[i];
                             game.structures[registered.id] = registered;
                         }
@@ -671,7 +671,7 @@
                         addObjectToRegister(register, 'spawns', obj, object);
                         registered = register.spawns[i];
 
-                        if (runtimeData.userObjects[i]) {
+                        if (object.user == runtimeData.user._id) {
                             game.spawns[registered.name] = registered;
                         }
 
@@ -725,11 +725,11 @@
 
                 if (object.type == 'constructionSite') {
                     obj = register._objects[i] = new ConstructionSite(i);
-                    if (runtimeData.userObjects[i]) {
+                    if (object.user == runtimeData.user._id) {
                         game.constructionSites[obj.id] = obj;
-                        if (!register.byRoom[runtimeData.userObjects[i].room]) {
-                            register.byRoom[runtimeData.userObjects[i].room] = {};
-                            populateRegister(register.byRoom[runtimeData.userObjects[i].room], true);
+                        if (!register.byRoom[object.room]) {
+                            register.byRoom[object.room] = {};
+                            populateRegister(register.byRoom[object.room], true);
                         }
                     }
 
