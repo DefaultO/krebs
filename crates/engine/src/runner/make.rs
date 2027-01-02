@@ -1061,6 +1061,56 @@ mod tests {
         assert!(order.len() > 40 && order.len() < users.len(), "the matrix selects some, not all");
     }
 
+    #[test]
+    fn replay_activates_safe_mode_once() {
+        use crate::loki::{import, import_for_replay, ImportOpts};
+        use crate::processor::{install, process_room, TickCtx};
+
+        let opts = ImportOpts { seed: 7, profile: Profile::Private, now_ms: 1000, nominal_tick_ms: 1000 };
+        let db = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":11,"activeRooms":["W1N1"]}}]},
+            {"name":"users","data":[{"_id":"u","active":1,"cpu":100},{"_id":"v"}]},
+            {"name":"rooms","data":[{"_id":"W1N1","status":"normal"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[{"_id":"a","room":"W1N1","type":"controller","user":"u","x":10,"y":10,
+                "level":8,"downgradeTime":200011,"safeModeAvailable":2,"safeModeCooldown":10}]},
+            {"name":"rooms.intents","data":[{"room":"W1N1","users":{"u":{"objects":{"a":{"activateSafeMode":{}}}}}}]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let (mut ordinary, report) = import(&db, &opts).unwrap();
+        assert_eq!(report.pending_intents, 1);
+        assert!(save_run(&mut ordinary, vec![]).buckets.is_empty());
+
+        // At equality the player can submit the command but the processor declines it
+        for (cooldown, active) in [(10, true), (11, false)] {
+            let raw = db.replace(r#""safeModeCooldown":10"#, &format!(r#""safeModeCooldown":{cooldown}"#));
+            let mut w = import_for_replay(&raw, &opts).unwrap();
+            let mut saved = save_run(&mut w, vec![]);
+            let ctx = TickCtx {
+                time: w.time, vnow: w.clock.at(w.time), seed: w.seed, compat: &w.compat, config: &w.config,
+                meta: &w.meta, terrain: &w.terrain, access: &w.access, users: &w.users, user_ids: &w.user_ids,
+                hooks: &Default::default(), order_override: None,
+            };
+            let result = process_room(&ctx, 0, &w.rooms[0], saved.buckets.remove(&0).unwrap());
+            assert_eq!(result.crashed, None);
+            install(&mut w, vec![result]);
+            let controller = &w.rooms[0].objects[0].obj;
+            assert_eq!(controller.get(atom!("safeModeAvailable")), Some(&Val::Num(if active { 1.0 } else { 2.0 })));
+            assert_eq!(controller.get(atom!("safeMode")).and_then(Val::as_f64), active.then_some(20011.0));
+            assert_eq!(controller.get(atom!("safeModeCooldown")), Some(&Val::Num(if active { 50011.0 } else { 11.0 })));
+            assert!(save_run(&mut w, vec![]).buckets.is_empty());
+        }
+        for bad in [
+            db.replace(r#""user":"u""#, r#""user":"v""#),
+            db.replace("activateSafeMode", "unclaim"),
+            db.replace(r#""activateSafeMode":{}"#, r#""activateSafeMode":null"#),
+            db.replace(r#""activateSafeMode":{}"#, r#""activateSafeMode":{"extra":1}"#),
+            db.replace(r#""activateSafeMode":{}"#, r#""activateSafeMode":{},"unclaim":{}"#),
+        ] {
+            assert_ne!(bad, db);
+            assert!(import_for_replay(&bad, &opts).is_err_and(|e| e.starts_with("rooms.intents[0]:")));
+        }
+    }
+
     /// The vanilla `UserIntents` a run produced: storeIntents' object grouped by room name.
     fn user_intents(stored: &Json, count: u32, rooms: &[String]) -> UserIntents {
         let mut ui = UserIntents { rooms: Vec::new(), global: None, notify: Vec::new(), count };

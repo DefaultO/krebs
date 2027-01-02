@@ -535,6 +535,11 @@ fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
                         return Err("expected a stored directional move");
                     }
                 }
+                "controller" => {
+                    if !commands.get(key("activateSafeMode")).and_then(Val::as_obj).is_some_and(Obj::is_empty) {
+                        return Err("expected a stored safe mode activation");
+                    }
+                }
                 "tower" => {
                     let repair = commands.get(key("repair")).and_then(Val::as_obj).ok_or("expected a repair")?;
                     // Tower.repair sends only an id. The sanitized x and y become null over JSON
