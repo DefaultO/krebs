@@ -317,7 +317,7 @@ pub fn upgrade(db: &mut Db, now_ms: i64) -> Result<(), String> {
 
     if version(db) < 8.0 {
         // parseInt(envData.data.gameTime)
-        let game_time = db.env.as_ref().and_then(|e| e.get(key("gameTime"))).map(|v| parse_int(&crate::live::to_js_string(&crate::live::from_val(v))));
+        let game_time = db.env.as_ref().and_then(|e| e.get(key("gameTime"))).map(parse_game_time);
         let game_time = Val::Num(game_time.unwrap_or(f64::NAN));
         let objects = db.coll("rooms.objects").ok_or_else(|| missing("rooms.objects"))?;
         for (_, o) in objects.iter_mut() {
@@ -347,20 +347,8 @@ pub fn upgrade(db: &mut Db, now_ms: i64) -> Result<(), String> {
     Ok(())
 }
 
-/// `parseInt(s)` for a decimal string.
-fn parse_int(s: &str) -> f64 {
-    let t = s.trim_start();
-    let (neg, t) = match t.as_bytes().first() {
-        Some(b'-') => (true, &t[1..]),
-        Some(b'+') => (false, &t[1..]),
-        _ => (false, t),
-    };
-    let digits: String = t.chars().take_while(char::is_ascii_digit).collect();
-    match digits.parse::<f64>() {
-        Ok(n) if neg => -n,
-        Ok(n) => n,
-        Err(_) => f64::NAN,
-    }
+fn parse_game_time(value: &Val) -> f64 {
+    crate::live::parse_int(&crate::live::from_val(value))
 }
 
 // ---- import ----
@@ -428,8 +416,11 @@ pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpt
     let env = |k: &str| fields.get(k).copied();
     let chitin = env("chitin").and_then(Val::as_obj);
     let resume = chitin.is_some();
-    let game_time = env("gameTime").map_or(1.0, |v| parse_int(&crate::live::to_js_string(&crate::live::from_val(v))));
+    let game_time = env("gameTime").map_or(1.0, parse_game_time);
     let game_time = if game_time.is_finite() && game_time >= 0.0 { game_time as u64 } else { 1 };
+    if game_time == u64::MAX {
+        return Err("env: gameTime leaves no room for the next tick".into());
+    }
     let mut report = ImportReport::default();
     let mut next_seq = 0u64;
     // creation order: `$loki - 1` of a chitin checkpoint, else file order
@@ -1006,11 +997,34 @@ mod tests {
     }
 
     #[test]
+    fn game_time_matches_parse_int_during_import_and_spawn_upgrade() {
+        let text = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":7,"data":{"gameTime":"TIME"}}]},
+            {"name":"rooms","data":[{"_id":"W1N1"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[{"_id":"s","type":"spawn","room":"W1N1","spawning":{"remainingTime":3}}]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let opts = ImportOpts { seed: 1, profile: Profile::Private, now_ms: 1, nominal_tick_ms: 1000 };
+        for (input, tick, deadline) in [
+            (" 42abc", 42, Val::Num(45.0)),
+            ("0x2a", 42, Val::Num(45.0)),
+            (r"\uFEFF+0X2A!", 42, Val::Num(45.0)),
+            ("0x", 1, Val::Null),
+        ] {
+            let (w, _) = import(&text.replace("TIME", input), &opts).unwrap();
+            assert_eq!(w.time, tick, "{input}");
+            let spawning = w.rooms[0].objects[0].obj.get(key("spawning")).unwrap().as_obj().unwrap();
+            assert_eq!(spawning.get(key("spawnTime")), Some(&deadline), "{input}");
+        }
+        let overflow = text.replace("TIME", "0x10000000000000000");
+        assert!(import(&overflow, &opts).is_err_and(|e| e.contains("gameTime")));
+    }
+
+    #[test]
     fn regexes() {
         assert!(inner_room("W1N1") && !inner_room("W10N1") && !inner_room("W0N1"));
         assert!(bus_room("W105N3") && bus_room("E3N10") && bus_room("W0N5") && !bus_room("W5N5"));
         assert_eq!(lon_lat("W10N5"), Some(("10", "5")));
         assert_eq!(lon_lat("W10N5x"), None);
-        assert_eq!(parse_int(" 42abc"), 42.0);
     }
 }
