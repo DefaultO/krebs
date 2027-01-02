@@ -136,6 +136,45 @@ fn output_rules() {
     s.close_session(id2);
 }
 
+#[test]
+fn storage_bulk_uses_the_current_id_index() {
+    let host = Arc::new(Mem::default());
+    let (s, id) = session(host.clone());
+    let result = s.eval(id, r#"storage.db['market.orders'].bulk([
+        {op:'insert',data:{_id:'a',price:1}},
+        {op:'remove',id:'a'},
+        {op:'insert',data:{_id:'a',price:3}},
+        {op:'update',id:'a',update:{$inc:{price:2}}},
+        {op:'insert',data:{_id:'a'}},
+        {op:'remove',id:'a'}
+    ])"#);
+    assert_eq!(result, "< Error: Duplicate key for property _id: a\r\n");
+    let colls = host.colls.lock().unwrap();
+    let orders = &colls["market.orders"];
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].stringify(), r#"{"_id":"a","price":5}"#);
+}
+
+#[test]
+fn storage_bulk_key_error_keeps_the_reinserted_order() {
+    let host = Arc::new(Mem::default());
+    let orders = vec![Json::parse(r#"{"_id":"a","user":"old"}"#).unwrap(), Json::parse(r#"{"_id":"c"}"#).unwrap()];
+    host.colls.lock().unwrap().insert("market.orders".into(), orders);
+    let (s, id) = session(host.clone());
+    let result = s.eval(id, r#"storage.db['market.orders'].bulk([
+        {op:'remove',id:'a'},
+        {op:'insert',data:{_id:'a',user:'new'}},
+        {op:'update',id:'a',update:{$pull:{_id:'a'}}},
+        {op:'remove',id:'c'}
+    ])"#);
+    assert_eq!(result, "< Error: doc[i].splice is not a function\r\n");
+    let colls = host.colls.lock().unwrap();
+    let rows = &colls["market.orders"];
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].stringify(), r#"{"_id":"c"}"#);
+    assert_eq!(rows[1].stringify(), r#"{"_id":"a","user":"new"}"#);
+}
+
 /// tools/oracle/cli-storage.js fixtures replayed in V8.
 #[test]
 fn storage_fixtures() {
