@@ -536,9 +536,12 @@ A Loki collection maintains its binary indices either **lazily** (`adaptiveBinar
 
 ### 2.22 STORE-ORDER-SCAN
 * A query whose first filter cannot use a binary index scans `data[]` in order `lokijs.js:3586-3612`.
-* Multi-key queries become `$and` of single-key filters in object-key order; `findAnd` applies them in sequence,
-  each later filter preserving the current row order `lokijs.js:3451-3466,3405-3415`. Only the first filter can
-  use an index (`doIndexCheck = !filterInitialized` `:3520-3522`).
+* Multi-key queries become `$and` of single-key filters in object-key order. `findAnd` applies them in sequence.
+  Later field comparisons preserve the current row order `lokijs.js:3451-3466,3405-3415`.
+  Only the first filter can use an index (`doIndexCheck = !filterInitialized` `:3520-3522`).
+* `findOr` appends matches in branch order and skips repeated positions `lokijs.js:3342-3373`.
+  In `recreateNpcOrders`, the terminal filter runs first (`reference/backend/lib/cronjobs.js:60`).
+  The `$or` from STORE-QUERY-NE-NULL then visits explicit null owners before missing owners.
 * `findEx` sort (`simplesort(field, desc)` `reference/storage/lib/db.js:519-524`) on an unindexed field sorts
   with `sortHelper`, which implements `desc` inside the comparator (no reverse) `lokijs.js:3248-3275,357-371`;
   stable ⇒ **ties keep the prior (data) order** in both directions. (Sorting on an *indexed* field takes an
