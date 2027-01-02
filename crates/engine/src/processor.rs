@@ -492,6 +492,13 @@ pub fn install(w: &mut World, results: Vec<RoomResult>) {
                 }
                 _ => reindex(w, room, &old),
             }
+            // A processRoom hook can change the fields read by the next TICK-ACCESSIBLE
+            let info = &w.rooms[room as usize].info;
+            if !w.env.status_dirty && !Arc::ptr_eq(&old.info, info)
+                && [atom!("status"), atom!("openTime"), atom!("novice"), atom!("respawnArea")].iter().any(|&k| old.info.get(k) != info.get(k))
+            {
+                crate::mapgen::mark_status_dirty(w);
+            }
         }
         apply_user_ops(w, r.user_ops);
         if r.activate_next {
@@ -3335,6 +3342,24 @@ pub(crate) mod tests {
         assert_eq!(w.users[U2 as usize].inbox.notifications.len(), 1);
         assert_eq!(w.index.room_cost_ns, vec![7, 7]);
         assert!(w.index.objects.contains_key(&nuke.id()));
+    }
+
+    #[test]
+    fn room_hook_changes_to_access_schedule_a_refresh() {
+        let mut f = Fixture::new();
+        let mut w = test_world(&f, vec![snapshot(&[])]);
+        Arc::get_mut(&mut w.env).unwrap().status_dirty = false;
+        f.hooks.room_end.push(|scope| scope.room_info.set(atom!("lastPvpTime"), V::Num(1.0)));
+        let r = process_room(&f.ctx(), 0, &w.rooms[0], intents(&[]));
+        install(&mut w, vec![r]);
+        assert!(!w.env.status_dirty);
+
+        f.hooks.room_end.push(|scope| scope.room_info.set(atom!("novice"), V::Num(2_000_000.0)));
+        let r = process_room(&f.ctx(), 0, &w.rooms[0], intents(&[]));
+        install(&mut w, vec![r]);
+        assert_eq!(w.rooms[0].info.get(atom!("novice")), Some(&Val::Num(2_000_000.0)));
+        assert!(w.env.status_dirty);
+        assert!(w.access.status.is_empty());
     }
 
     /// driver.sendNotification is a Loki upsert: every doc matching `{user, message, date ≤ now, type}` is

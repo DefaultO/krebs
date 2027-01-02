@@ -992,7 +992,7 @@ fn room_idx(meta: &RoomsMeta, name: &str) -> Option<RoomIdx> {
 }
 
 /// Map edits change accessibility at the next TICK-ACCESSIBLE (STATUS-OPEN-CLOSE, GEN-POST).
-fn mark_status_dirty(w: &mut World) {
+pub(crate) fn mark_status_dirty(w: &mut World) {
     let e = &w.env;
     w.env = Arc::new(EnvState { paused: e.paused, tick_rate_ms: e.tick_rate_ms, last_accessible_update: e.last_accessible_update, status_dirty: true });
 }
