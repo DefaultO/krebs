@@ -918,7 +918,7 @@ pub fn assemble(spec: &WorldSpec, rooms: Vec<GeneratedRoom>) -> World {
 }
 
 fn assemble_with_compat(spec: &WorldSpec, rooms: Vec<GeneratedRoom>, compat: policy::Compat) -> World {
-    use crate::world::{AccessSnapshot, EngineConfig, RoomStatus, VClock};
+    use crate::world::VClock;
 
     let time = 1;
     let (x0, y0) = (rooms.iter().map(|r| r.xy.x).min().unwrap_or(0), rooms.iter().map(|r| r.xy.y).min().unwrap_or(0));
@@ -928,8 +928,6 @@ fn assemble_with_compat(spec: &WorldSpec, rooms: Vec<GeneratedRoom>, compat: pol
     let mut ids = IdGen::new(spec.seed, compat.profile);
     let mut next_seq = 0u64;
     let mut objects_index = HashMap::new();
-    let mut accessible = vec![0u64; rooms.len().div_ceil(64)];
-    let mut status = HashMap::new();
     let mut walled = Vec::new();
     let world_size = calc_world_size(&rooms);
 
@@ -939,10 +937,7 @@ fn assemble_with_compat(spec: &WorldSpec, rooms: Vec<GeneratedRoom>, compat: pol
     for (idx, room) in rooms.into_iter().enumerate() {
         let r = idx as RoomIdx;
         grid[((room.xy.y - y0) as u32 * w + (room.xy.x - x0) as u32) as usize] = r + 1;
-        if room.info.get(atom!("status")).and_then(Val::as_str) == Some("normal") {
-            accessible[idx / 64] |= 1 << (idx % 64);
-        } else {
-            status.insert(r, (RoomStatus::Closed, None)); // STATUS-DATA: out of borders ⇒ closed, Infinity
+        if room.info.get(atom!("status")).and_then(Val::as_str) != Some("normal") {
             walled.push(r);
         }
         let docs = insert_docs(room.objects, r, &mut ids, &mut next_seq, &mut objects_index);
@@ -950,16 +945,12 @@ fn assemble_with_compat(spec: &WorldSpec, rooms: Vec<GeneratedRoom>, compat: pol
         metas.push(RoomMeta { name: room.xy.to_string().into(), xy: room.xy, removed: false });
         packed.push(room.terrain);
     }
-    // World::new rebuilds the index (objects, force_update at 0 for rooms without nextForceUpdateTime) and the
-    // derived maps; the generator's own id/seq counters, access, env and clock anchor are kept.
     let clock = VClock { base_ms: policy::real_now_ms("CLOCK-VIRTUAL"), base_tick: time, nominal_tick_ms: 1000 };
     let meta = RoomsMeta { x0, y0, w, h, grid, rooms: metas, world_size };
     let mut terrain = TerrainStore::new(packed);
     terrain.set_blob(&meta, &walled); // updateTerrainData after world creation (TERRAIN-WORLD-BLOB)
-    let mut w = World::new(spec.seed, clock, compat, meta, terrain, snapshots, Vec::new());
-    w.time = time;
-    w.config = Arc::new(EngineConfig::default());
-    w.access = Arc::new(AccessSnapshot { version: 0, accessible, status });
+    // Include opening times and status fields set by gen_room hooks in the first access snapshot
+    let mut w = World::new_at(time, spec.seed, clock, compat, meta, terrain, snapshots, Vec::new());
     w.env = Arc::new(EnvState { paused: false, tick_rate_ms: 1000, last_accessible_update: time, status_dirty: false });
     w.ids = ids;
     w.next_seq = next_seq;
@@ -1342,7 +1333,11 @@ mod tests {
 
     #[test]
     fn gen_room_hooks_run_last() {
+        const OPEN: i64 = 4_102_444_800_000; // 2100-01-01
         fn mark(room: &mut GeneratedRoom, rng: &mut Rng) {
+            if room.xy == RoomXY::new(1, 1) {
+                room.info.set(atom!("openTime"), n(OPEN as f64));
+            }
             room.info.set(atom!("hooked"), Val::Num(rng.next_f64()));
         }
         // Regression: an `_id` a hook gives was overwritten at insert (storage genId keeps it).
@@ -1354,6 +1349,10 @@ mod tests {
         let rooms = generate_rooms(&spec, &Pool::new(2), &hooks);
         assert!(rooms.iter().all(|r| r.info.iter().last().unwrap().0 == atom!("hooked")));
         let w = assemble(&spec, rooms);
+        let scheduled = w.meta.by_name("E1S1").unwrap();
+        assert!(!w.access.is_accessible(scheduled));
+        assert_eq!(w.access.status[&scheduled], (crate::world::RoomStatus::Closed, Some(OPEN)));
+        assert_eq!(w.terrain.raw(scheduled), &w.terrain.get(scheduled).raw_buffer());
         for (r, m) in w.meta.rooms.iter().enumerate() {
             let id = format!("p{}", m.name);
             assert_eq!(w.rooms[r].objects.last().unwrap().id().as_str(), id);
