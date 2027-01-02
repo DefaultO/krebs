@@ -133,7 +133,8 @@ pub(crate) fn activate(w: &mut World, r: RoomIdx) {
 
 /// `parseInt(terrain.charAt(i)) & 1` (an index off the string reads NaN: not a wall).
 pub(crate) fn wall_at(w: &World, r: RoomIdx, i: i64) -> bool {
-    (0..2500).contains(&i) && w.terrain.raw(r)[i as usize] & C::TERRAIN_MASK_WALL != 0
+    // Cron placement reads rooms.terrain even when the cached world terrain still walls a reopened room
+    (0..2500).contains(&i) && w.terrain.get(r).is_wall((i % 50) as u8, (i / 50) as u8)
 }
 
 /// `common.checkTerrain(terrain, x, y, WALL)`.
@@ -776,6 +777,20 @@ fn sector_edges(center: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deposits_use_room_terrain_after_opening() {
+        use crate::mapgen::{generate_world, open_room, WorldSpec};
+        let spec = WorldSpec { sectors_x: 0..1, sectors_y: 0..1, seed: 6, wide_coords: false, open: false, portals: None };
+        let mut w = generate_world(&spec, &util::pool::Pool::new(2), &Default::default());
+        assert!(open_room(&mut w, "E5S5", None));
+        assert!(open_room(&mut w, "E0S5", None));
+        let r = w.meta.by_name("E0S5").unwrap();
+        let mut cx = CronCtx::new(w.seed, w.time, w.clock.at(w.time), "genDeposits");
+        gen_deposits(&mut w, &mut cx).unwrap();
+        assert!(w.rooms[r as usize].objects.iter().any(|d| d.kind() == "deposit"));
+        assert_eq!(w.terrain.raw(r), &[1; 2500]);
+    }
 
     #[test]
     fn sectors_and_names() {
