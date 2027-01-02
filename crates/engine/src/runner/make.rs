@@ -178,6 +178,12 @@ fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: &mut dyn FnMut() ->
     // vanilla: runner.js:18-46 saveResult
     let billed = matches!(o.status, RunStatus::Done | RunStatus::PartialError);
     let error = o.error.filter(|e| !e.is_empty());
+    // The driver's console error waits for users.findOne while notify runs on the resolved promise
+    if let Some(ui) = &o.intents {
+        if billed && !ui.notify.is_empty() {
+            notify(w, u, &ui.notify, now);
+        }
+    }
     if npc {
         // vanilla: index.js:355-366, 377-385 NPC consoles go to stdout only
         if billed && !o.console_log.is_empty() {
@@ -222,9 +228,6 @@ fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: &mut dyn FnMut() ->
     }
     if let Some(ui) = o.intents {
         // vanilla: index.js:180-243 saveUserIntents
-        if !ui.notify.is_empty() {
-            notify(w, u, &ui.notify, now);
-        }
         if let Some(g) = ui.global {
             let arrival = w.global_intents.len() as u32;
             w.global_intents.push(GlobalIntentsDoc { user: u, from_api: false, arrival, intents: g });
@@ -1129,6 +1132,24 @@ mod tests {
         let rows = &w.users[0].inbox.notifications;
         let dates: Vec<_> = rows.iter().map(|d| (num(d.get(atom!("date"))), num(d.get(atom!("count"))))).collect();
         assert_eq!(dates, [(60_000.0, 2.0), (120_000.0, 1.0), (60_002.0, 1.0), (60_003.0, 1.0)]);
+    }
+
+    #[test]
+    fn notification_clock_before_console_error() {
+        let mut w = world(&[Json::parse(r#"{"_id":"u","cpu":100,"cpuAvailable":0}"#).unwrap()], &[], None);
+        let intents = Json::parse(r#"{"notify":[{"message":"hello","groupInterval":1}]}"#).unwrap();
+        let mut times = [1_799_000.0, 1_799_999.0, 1_800_001.0].into_iter();
+        for (status, error) in [(RunStatus::Done, None), (RunStatus::PartialError, Some("oops"))] {
+            let mut run = super::output(0, status, error);
+            run.intents = Some(user_intents(&intents, 1, &[]));
+            save_run_at(&mut w, vec![run], &mut || times.next().unwrap());
+        }
+
+        let rows = &w.users[0].inbox.notifications;
+        let entries: Vec<_> = rows.iter().map(|d| {
+            (d.get(atom!("type")).and_then(Val::as_str), num(d.get(atom!("date"))), num(d.get(atom!("count"))))
+        }).collect();
+        assert_eq!(entries, [(Some("msg"), 1_800_000.0, 2.0), (Some("error"), 3_600_000.0, 1.0)]);
     }
 
     #[test]
