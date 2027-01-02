@@ -123,7 +123,8 @@ module.exports.loop = function () {
     const b = require('blob');
     console.log(b instanceof Uint8Array, b.length, Array.from(b).join(','), Object.prototype.toString.call(b), require('blob') === b);
 };`, {
-            code: { timestamp: 1, modules: { main: null, blob: { binary: Buffer.from([1, 2, 3, 250]).toString('base64') } } },
+            // The runtime ignores interior padding, so the host still receives [1, 2, 3, 250]
+            code: { timestamp: 1, modules: { main: null, blob: { binary: 'AQ=ID+g==' } } },
         }),
         ticks: 2,
     },
