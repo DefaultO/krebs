@@ -57,7 +57,12 @@ impl TickSlot {
 /// since then must not see a value go back for one broadcast.
 fn next_report(p: &Published, slot: &TickSlot) -> TickReport {
     let mut report = slot.take();
-    report.view = p.get();
+    let view = p.get();
+    // Room and map visuals belong only to gameTime - 1
+    if report.view.time != view.time {
+        report.visuals.clear();
+    }
+    report.view = view;
     report
 }
 
@@ -126,13 +131,18 @@ mod report {
     fn a_report_goes_out_with_the_view_published_since() {
         let world = fake::world();
         let p = Published::new(fake::view(&world));
-        let (older, slot) = (p.get(), TickSlot::default());
-        let older_time = older.time;
-        slot.put(TickReport { view: older, processed: Arc::from(Vec::new()), console: Vec::new(), cpu: Vec::new(), visuals: Vec::new(), user_events: Vec::new() });
-        let mut newer = p.get();
-        newer.time = older_time + 1;
-        p.set(newer);
-        assert_eq!(next_report(&p, &slot).view.time, older_time + 1);
+        let slot = TickSlot::default();
+        for elapsed in [0, 1] {
+            let mut newer = p.get();
+            let visuals = vec![(fake::ALICE, "map".into(), Arc::from("old"))];
+            slot.put(TickReport { view: p.get(), processed: Arc::from([]), console: vec![], cpu: vec![], visuals, user_events: vec![] });
+            newer.time += elapsed;
+            let expected_time = newer.time;
+            p.set(newer);
+            let report = next_report(&p, &slot);
+            assert_eq!(report.view.time, expected_time);
+            assert_eq!(report.visuals.len(), if elapsed == 0 { 1 } else { 0 });
+        }
     }
 }
 
