@@ -378,7 +378,7 @@ pub(crate) fn apply(w: &mut World, ops: Ops) {
 /// Creation sequence is independent of the adaptive user index on users.power_creeps
 struct SeqStore<'w> {
     docs: Vec<DocRef>,
-    inserts: Vec<Obj>,
+    inserts: Vec<Option<Obj>>,
     adaptive: Option<&'w mut World>,
 }
 
@@ -389,8 +389,13 @@ impl SeqStore<'_> {
 
     fn finish(self, w: &mut World) -> Arc<[DocRef]> {
         let SeqStore { mut docs, inserts, .. } = self;
-        for o in inserts {
-            docs.push(Self::inserted(w, o));
+        for row in inserts {
+            if let Some(o) = row {
+                docs.push(Self::inserted(w, o));
+            } else {
+                // A removed insert still consumed its position in creation order
+                w.next_seq += 1;
+            }
         }
         docs.into()
     }
@@ -405,7 +410,9 @@ impl SeqStore<'_> {
 
 impl DocStore for SeqStore<'_> {
     fn doc_mut(&mut self, id: &Id) -> Option<&mut Obj> {
-        let mut i = self.docs.iter().position(|d| d.id() == *id)?;
+        let Some(mut i) = self.docs.iter().position(|d| d.id() == *id) else {
+            return self.inserts.iter_mut().flatten().find(|d| has_id(d, id));
+        };
         if self.adaptive.is_some() {
             self.docs[..=i].rotate_right(1);
             i = 0;
@@ -413,7 +420,16 @@ impl DocStore for SeqStore<'_> {
         Some(Arc::make_mut(&mut self.docs[i]).obj_mut())
     }
     fn remove(&mut self, id: &Id) {
+        let before = self.docs.len();
         self.docs.retain(|d| d.id() != *id);
+        if self.docs.len() != before {
+            return;
+        }
+        for slot in &mut self.inserts {
+            if slot.as_ref().is_some_and(|d| has_id(d, id)) {
+                *slot = None;
+            }
+        }
     }
     fn insert(&mut self, doc: Obj) {
         // Direct storage batches can update another power creep after an insert
@@ -423,7 +439,7 @@ impl DocStore for SeqStore<'_> {
                 self.docs.insert(0, d);
             }
         } else {
-            self.inserts.push(doc);
+            self.inserts.push(Some(doc));
         }
     }
 }
@@ -468,15 +484,26 @@ impl PlainStore {
 
 impl DocStore for PlainStore {
     fn doc_mut(&mut self, id: &Id) -> Option<&mut Obj> {
-        let d = self.docs.iter_mut().find(|d| d.get(atom!("_id")).and_then(Val::as_str) == Some(id.as_str()))?;
-        Some(Arc::make_mut(d))
+        if let Some(d) = self.docs.iter_mut().find(|d| has_id(d, id)) {
+            return Some(Arc::make_mut(d));
+        }
+        self.inserts.iter_mut().find(|d| has_id(d, id))
     }
     fn remove(&mut self, id: &Id) {
-        self.docs.retain(|d| d.get(atom!("_id")).and_then(Val::as_str) != Some(id.as_str()));
+        let before = self.docs.len();
+        self.docs.retain(|d| !has_id(d, id));
+        if self.docs.len() != before {
+            return;
+        }
+        self.inserts.retain(|d| !has_id(d, id));
     }
     fn insert(&mut self, doc: Obj) {
         self.inserts.push(doc);
     }
+}
+
+fn has_id(d: &Obj, id: &Id) -> bool {
+    d.get(atom!("_id")).and_then(Val::as_str) == Some(id.as_str())
 }
 
 /// storage genId: an insert without `_id` gets one, appended last.
