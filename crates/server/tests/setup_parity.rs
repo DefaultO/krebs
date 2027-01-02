@@ -235,6 +235,78 @@ fn a_rampart_over_an_owned_structure_is_one_push_fewer_in_a_match() {
     }
 }
 
+/// The extension blocks the first exit. Save one tick before birth, then check the fallback exit and the next refills
+#[test]
+fn a_checkpoint_keeps_spawn_directions_and_refills() {
+    let bot = r#"
+        module.exports.loop = () => {
+            const spawn = Game.spawns.Hatch, room = spawn.room, job = spawn.spawning;
+            const carrier = Game.creeps.Carrier, scout = Game.creeps.Scout;
+            const owned = room.find(FIND_MY_STRUCTURES);
+            const empty = owned.find(s => s.structureType === STRUCTURE_EXTENSION && s.store.getFreeCapacity(RESOURCE_ENERGY));
+            const tower = owned.find(s => s.structureType === STRUCTURE_TOWER);
+            const road = room.find(FIND_STRUCTURES).find(s => s.structureType === STRUCTURE_ROAD);
+            const actions = [];
+            const record = (name, rc) => actions.push(name + (rc === OK ? '' : rc));
+            if (job && !job.directions) record('direct', job.setDirections([RIGHT, BOTTOM]));
+            if (!job && carrier.ticksToLive < 1200) record('renew', spawn.renewCreep(carrier));
+            if (empty && carrier.store.energy) record('fill' + empty.id[0], carrier.transfer(empty, RESOURCE_ENERGY));
+            else if (tower.store.energy < 20 && carrier.store.energy) record('supply', carrier.transfer(tower, RESOURCE_ENERGY, 20));
+            if (tower.store.energy >= TOWER_ENERGY_COST) {
+                if (carrier.hits < carrier.hitsMax) record('heal', tower.heal(carrier));
+                else if (road.hits < road.hitsMax) record('repair', tower.repair(road));
+            }
+            console.log('probe', Game.time, job ? job.remainingTime : 0, scout.spawning ? 'busy' : scout.pos.x + ',' + scout.pos.y,
+                room.energyAvailable, carrier.ticksToLive, carrier.store.energy, carrier.hits, tower.store.energy, road.hits, actions.join(','));
+        };
+    "#;
+    let db = r#"{"collections":[
+        {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":11,"memory:USER":"{}"}}]},
+        {"name":"users","data":[{"_id":"USER","username":"Example","cpu":100,"cpuAvailable":1000,"active":1}]},
+        {"name":"users.code","data":[{"user":"USER","activeWorld":true,"timestamp":1,"modules":{"main":BOT}}]},
+        {"name":"rooms","data":[{"_id":"E1N1","status":"normal"}]},
+        {"name":"rooms.terrain","data":[{"room":"E1N1","terrain":"PLAIN"}]},
+        {"name":"rooms.objects","data":[
+            {"_id":"bbbbbbbbbbbbbbbbbbbbbbbb","room":"E1N1","x":10,"y":10,"type":"spawn","user":"USER","hits":5000,"hitsMax":5000,
+             "notifyWhenAttacked":true,"store":{"energy":0},"storeCapacityResource":{"energy":300},
+             "name":"Hatch","spawning":{"name":"Scout","needTime":6,"spawnTime":16}},
+            {"_id":"cccccccccccccccccccccccc","room":"E1N1","x":11,"y":9,"type":"creep","user":"USER","name":"Carrier",
+             "hits":350,"hitsMax":400,"ageTime":300,"fatigue":0,
+             "body":[{"type":"carry","hits":50},{"type":"carry","hits":100},{"type":"carry","hits":100},{"type":"move","hits":100}],
+             "store":{"energy":150},"storeCapacity":150,"actionLog":{},"notifyWhenAttacked":true},
+            {"_id":"dddddddddddddddddddddddd","room":"E1N1","x":25,"y":25,"type":"controller","user":"USER","level":3,"progress":0,"downgradeTime":19000},
+            {"_id":"eeeeeeeeeeeeeeeeeeeeeeee","room":"E1N1","x":12,"y":9,"type":"tower","user":"USER","hits":3000,"hitsMax":3000,
+             "notifyWhenAttacked":true,"store":{"energy":30},"storeCapacityResource":{"energy":1000},"actionLog":{}},
+            {"_id":"111111111111111111111111","room":"E1N1","x":11,"y":10,"type":"extension","user":"USER","hits":1000,"hitsMax":1000,
+             "notifyWhenAttacked":true,"store":{"energy":0},"storeCapacityResource":{"energy":50}},
+            {"_id":"222222222222222222222222","room":"E1N1","x":10,"y":9,"type":"extension","user":"USER","hits":1000,"hitsMax":1000,
+             "notifyWhenAttacked":true,"store":{"energy":30},"storeCapacityResource":{"energy":50}},
+            {"_id":"333333333333333333333333","room":"E1N1","x":13,"y":9,"type":"road","hits":100,"hitsMax":5000,"nextDecayTime":900},
+            {"_id":"444444444444444444444444","name":"Scout","x":10,"y":10,"body":[{"type":"carry","hits":100},{"type":"move","hits":100}],
+             "store":{"energy":0},"storeCapacity":50,"type":"creep","room":"E1N1",
+             "user":"USER","hits":200,"hitsMax":200,"spawning":true,"fatigue":0,"notifyWhenAttacked":true}]}
+    ]}"#;
+    let input = db.replace("USER", &"a".repeat(24)).replace("PLAIN", &"0".repeat(2500)).replace("BOT", &util::json::Json::Str(bot.into()).stringify());
+    let expected = [
+        "11 5 busy 30 289 150 350 30 100 direct,fill1,heal",
+        "12 4 busy 81 288 100 400 20 100 fill2,repair",
+        "13 3 busy 102 287 80 400 10 900 supply,repair",
+        "14 2 busy 103 286 60 400 20 1700 repair",
+        "15 1 busy 104 285 60 400 10 2500 supply,repair",
+        "16 0 10,11 105 284 40 400 20 3300 renew,repair",
+        "17 0 10,11 86 433 40 400 10 4100 renew,fill1,repair",
+        "18 0 10,11 82 582 25 400 0 4900 renew,fill1",
+    ];
+    for on in [false, true] {
+        let dir = Dir::new(&format!("spawn-resume-{on}"));
+        std::fs::write(dir.0.join("db.json"), &input).unwrap();
+        let full = bench(&dir.0, on, 8, &["--load", ".", "--save-every", "4", "--meter", "fixed", "--runner-threads", "1"]);
+        assert_eq!(full, expected);
+        let resumed = bench(&dir.0, on, 4, &["--load", "saves/15", "--meter", "fixed", "--runner-threads", "1"]);
+        assert_eq!(resumed, &expected[4..]);
+    }
+}
+
 #[test]
 fn a_store_handler_is_shared_only_in_a_match() {
     let same = |on: bool| probes("store", include_str!("fixtures/setup/store_handler.js"), 3, on);
