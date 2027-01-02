@@ -341,6 +341,17 @@ fn tile(sc: &Json, copies: usize) -> Result<Json, String> {
         all_rooms.extend(r);
         all_players.extend(p);
     }
+    // Intent routing uses one index for every room. Flags go to rooms.flags instead
+    let mut objects = std::collections::HashSet::new();
+    for room in &all_rooms {
+        let Some(Json::Arr(docs)) = room.get("objects") else { continue };
+        for doc in docs {
+            let Some(id) = doc.get("_id").and_then(Json::as_str) else { continue };
+            if !id.is_empty() && doc.get("type").and_then(Json::as_str) != Some("flag") && !objects.insert(id) {
+                return Err(format!("--tile: duplicate room object id {id:?}"));
+            }
+        }
+    }
     let game_time = sc.get("gameTime").cloned().unwrap_or(Json::Null);
     Ok(Json::Obj(vec![("gameTime".into(), game_time), ("rooms".into(), Json::Arr(all_rooms)), ("players".into(), Json::Arr(all_players))]))
 }
@@ -661,6 +672,22 @@ mod tests {
         let stored = Val::Obj(branch).to_json();
         let key = format!("{}z", "a$DOT$".repeat(43));
         assert_eq!(stored.get("modules").unwrap().get(&key).and_then(Json::as_str), Some(source));
+    }
+
+    #[test]
+    fn tile_rejects_object_ids_that_would_share_an_intent_route() {
+        use util::json::Json;
+        let sc = r#"{"rooms":[{"name":"E11S31","objects":[
+            {"_id":"5f1b22cd34ab7dd0099ca034","type":"creep"},
+            {"_id":"ab1144ae28f0cc4488fac005","type":"controller"},
+            {"_id":"marker","type":"flag"}]}]}"#;
+        let tile = |s: &str| super::tile(&Json::parse(s).unwrap(), 2);
+        assert!(tile(sc).is_ok());
+        // A private id repeats in the next room. Distinct full ids can collide within one room
+        for id in ["5f1b22cd34ab7dd", "cd1b22cd34ab7dd0099ca034"] {
+            let bad = sc.replace("ab1144ae28f0cc4488fac005", id);
+            assert!(tile(&bad).unwrap_err().contains("duplicate room object id"));
+        }
     }
 
     #[test]
