@@ -388,7 +388,7 @@ pub fn import(text: &str, opts: &ImportOpts) -> Result<(World, ImportReport), St
     build(&db, None, opts)
 }
 
-/// Replay queued commands, including creep energy transfers to an owned spawn, extension or tower in the same room
+/// A creep can transfer energy to an owned spawn, extension or tower in the same room, with or without a move
 ///
 /// Load a trusted offline fixture taken before runners submit their intents.
 /// Treat queued `users.intents` as API submissions. Within each user they precede the runner in file order.
@@ -456,10 +456,16 @@ fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
                 return Err("expected an object id");
             }
             let (kind, _) = local_object(id.as_str()).filter(|(_, owner)| *owner == Some(user)).ok_or("unknown or unowned object")?;
-            let commands = value.as_obj().filter(|o| o.len() == 1).ok_or("expected one command")?;
+            let commands = value.as_obj().ok_or("expected commands")?;
+            let transfer = commands.get(key("transfer"));
+            let movement = commands.get(key("move"));
+            let pair = kind == "creep" && commands.len() == 2 && transfer.is_some() && movement.is_some();
+            if commands.len() != 1 && !pair {
+                return Err("expected one command or a creep transfer and move");
+            }
             match kind {
                 "creep" => {
-                    if let Some(transfer) = commands.get(key("transfer")) {
+                    if let Some(transfer) = transfer {
                         let transfer = transfer.as_obj().filter(|o| o.len() == 3).ok_or("expected a stored energy transfer")?;
                         let target = str_of(transfer, "id").and_then(local_object).filter(|(_, owner)| *owner == Some(user));
                         let limit = match target {
@@ -473,8 +479,9 @@ fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
                         {
                             return Err("expected a stored energy transfer");
                         }
-                    } else {
-                        let movement = commands.get(key("move")).and_then(Val::as_obj).ok_or("expected a move")?;
+                    }
+                    if pair || transfer.is_none() {
+                        let movement = movement.and_then(Val::as_obj).ok_or("expected a move")?;
                         // A sanitized move(direction) stores the missing target as the string "undefined"
                         if movement.len() != 2 || str_of(movement, "id") != Some("undefined")
                             || !num_of(movement, "direction").is_some_and(|n| (1.0..=8.0).contains(&n) && n.fract() == 0.0)

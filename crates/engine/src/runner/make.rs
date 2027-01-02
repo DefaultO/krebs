@@ -869,7 +869,7 @@ mod tests {
                  "storeCapacityResource":{"energy":50},"store":{"energy":45}},
                  {"_id":"ctrl","type":"controller","room":"W1N1","x":20,"y":20,"user":"u","level":4,"downgradeTime":20000}]},
             {"name":"rooms.intents","data":[{"room":"W1N1","users":{"u":{"objects":{
-                "b":{"transfer":{"id":"e","amount":3,"resourceType":"energy"}},
+                "b":{"move":{"id":"undefined","direction":5},"transfer":{"id":"e","amount":3,"resourceType":"energy"}},
                 "a":{"transfer":{"id":"e","amount":5,"resourceType":"energy"}}
             }}}}]}
         ]}"#.replace("PLAIN", &"0".repeat(2500));
@@ -877,7 +877,7 @@ mod tests {
         assert_eq!(report.pending_intents, 1);
         assert!(save_run(&mut normal, vec![]).buckets.is_empty());
 
-        // B acts first, leaving only two units of free space for A
+        // B delivers before moving out of range, leaving only two units of free space for A
         let mut w = import_for_replay(&db, &opts).unwrap();
         let bucket = save_run(&mut w, vec![]).buckets.remove(&0).unwrap();
         let ctx = TickCtx {
@@ -891,6 +891,7 @@ mod tests {
         let docs = &w.rooms[0].objects;
         let energy = |i: usize| docs[i].obj.get(atom!("store")).and_then(Val::as_obj).unwrap().get(atom!("energy")).and_then(Val::as_f64);
         assert_eq!([energy(0), energy(1), energy(2)], [Some(3.0), Some(2.0), Some(50.0)]);
+        assert_eq!(docs[1].obj.get(atom!("y")), Some(&Val::Num(12.0)));
         assert!(save_run(&mut w, vec![]).buckets.is_empty());
 
         for bad in [
@@ -902,6 +903,9 @@ mod tests {
             db.replace(r#""amount":3"#, r#""amount":1.5"#),
             db.replace(r#""amount":3"#, r#""amount":201"#),
             db.replace(r#""amount":3"#, r#""amount":3,"x":1"#),
+            db.replace(r#""direction":5"#, r#""direction":9"#),
+            db.replace(r#""move":"#, r#""harvest":"#),
+            db.replace(r#""move":"#, r#""say":{},"move":"#),
         ] {
             assert_ne!(bad, db);
             assert!(import_for_replay(&bad, &opts).is_err_and(|e| e.starts_with("rooms.intents[0]:")));
