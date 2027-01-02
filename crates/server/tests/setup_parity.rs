@@ -336,6 +336,61 @@ fn same_on_a_world_with_short_ids() {
     assert!(off.iter().any(|l| l.contains("short ids") && l.contains("1234:") && l.contains("W1N1:3,44")));
 }
 
+/// A checkpoint keeps the last room events, Memory and active segments. The module starts fresh
+#[test]
+fn a_checkpoint_resumes_the_harvest_after_a_transfer() {
+    let bot = r#"
+        let runs = 0;
+        module.exports.loop = () => {
+            const miner = Game.creeps.Miner, courier = Game.creeps.Courier;
+            const source = miner.room.find(FIND_SOURCES)[0];
+            const events = miner.room.getEventLog().map(e => e.event);
+            const action = miner.store.energy ? 'transfer' : courier.store.energy && miner.pos.y === 10 ? 'move' : 'harvest';
+            const result = action === 'transfer' ? miner.transfer(courier, RESOURCE_ENERGY) :
+                action === 'move' ? miner.move(BOTTOM) : miner.harvest(source);
+            Memory.trace = (Memory.trace || '') + action[0];
+            RawMemory.segments[7] += action[0];
+            console.log('probe', ++runs, Game.time, Object.keys(Game.creeps).join(), miner.pos.y,
+                miner.store.energy, courier.store.energy, source.energy, events.join() || '-',
+                Memory.trace, RawMemory.segments[7], result);
+        };
+    "#;
+    let db = r#"{"collections":[
+        {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":11,"memory:USER":"{}","memorySegments:USER":{"7":"seed"}}}]},
+        {"name":"rooms","data":[{"_id":"E1N1","status":"normal","active":true}]},
+        {"name":"rooms.terrain","data":[{"room":"E1N1","terrain":"MAP"}]},
+        {"name":"rooms.objects","data":[
+            {"_id":"bbbbbbbbbbbbbbbbbbbbbbbb","room":"E1N1","x":10,"y":10,"type":"creep","user":"USER","name":"Miner",
+             "hits":300,"hitsMax":300,"ageTime":1011,"fatigue":0,"body":[{"type":"work","hits":100},{"type":"carry","hits":100},{"type":"move","hits":100}],
+             "store":{"energy":0},"storeCapacity":50,"actionLog":{}},
+            {"_id":"111111111111111111111111","room":"E1N1","x":9,"y":10,"type":"creep","user":"USER","name":"Courier",
+             "hits":200,"hitsMax":200,"ageTime":1011,"fatigue":0,"body":[{"type":"carry","hits":100},{"type":"move","hits":100}],
+             "store":{"energy":0},"storeCapacity":50,"actionLog":{}},
+            {"_id":"cccccccccccccccccccccccc","room":"E1N1","x":11,"y":10,"type":"source","energy":1500,"energyCapacity":1500},
+            {"_id":"dddddddddddddddddddddddd","room":"E1N1","x":25,"y":25,"type":"controller","level":0}]},
+        {"name":"users","data":[{"_id":"USER","username":"Example","active":1,"cpu":100,"cpuAvailable":1000,"activeSegments":[7]}]},
+        {"name":"users.code","data":[{"user":"USER","activeWorld":true,"branch":"default","timestamp":1,"modules":{"main":BOT}}]}
+    ]}"#;
+    let terrain = format!("{}1{}", "0".repeat(511), "0".repeat(1988));
+    let input = db.replace("USER", &"a".repeat(24)).replace("MAP", &terrain).replace("BOT", &util::json::Json::Str(bot.into()).stringify());
+    for on in [false, true] {
+        let dir = Dir::new(&format!("harvest-resume-{on}"));
+        std::fs::write(dir.0.join("db.json"), &input).unwrap();
+        let full = bench(&dir.0, on, 4, &["--load", ".", "--save-every", "2", "--meter", "fixed", "--runner-threads", "1"]);
+        assert_eq!(full, [
+            "1 11 Miner,Courier 10 0 0 1500 - h seedh 0",
+            "2 12 Miner,Courier 10 2 0 1498 5 ht seedht 0",
+            "3 13 Miner,Courier 10 0 2 1498 12 htm seedhtm 0",
+            "4 14 Miner,Courier 11 0 2 1498 - htmh seedhtmh 0",
+        ]);
+        let resumed = bench(&dir.0, on, 2, &["--load", "saves/13", "--meter", "fixed", "--runner-threads", "1"]);
+        assert_eq!(resumed, [
+            "1 13 Miner,Courier 10 0 2 1498 12 htm seedhtm 0",
+            "2 14 Miner,Courier 11 0 2 1498 - htmh seedhtmh 0",
+        ]);
+    }
+}
+
 /// A rampart over another owned structure, ARCHITECTURE.md "What differs in a match" 3: the one place Game setup does less
 /// that the bot's `push` can count. W1N1 has four tiles with two owned structures, over a spawn, a tower, a storage and an
 /// extractor, and W2N1 two. It is also the proof the list path runs at all.
