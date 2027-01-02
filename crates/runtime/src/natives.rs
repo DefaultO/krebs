@@ -8,6 +8,7 @@
 use crate::cpu::{Clock, RunMeter};
 use crate::natives_world::{set, WorldAccess};
 use crate::watchdog::{self, Boundary};
+use engine::runner::data::buffer_from_base64;
 use engine::world::{RoomIdx, UserIdx};
 use std::alloc::Layout;
 use std::cell::Cell;
@@ -487,34 +488,6 @@ fn base64_to_buffer(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgument
         a.set_prototype(scope, args.get(1));
     }
     rv.set(a.into());
-}
-
-/// buffer@4.9.1 `base64clean` + the bundled base64-js `toByteArray` (the `getLens` version shipped in
-/// @screeps/driver build/runtime.bundle.js): drop everything outside `[+/0-9A-Za-z-_]` (padding
-/// included), give up below 2 characters, re-pad to a multiple of 4 and decode, URL-safe `-`/`_`
-/// accepted. `placeHoldersLen = 4 - validLen % 4`, so a lone trailing character (3 placeholders)
-/// yields no byte.
-pub(crate) fn buffer_from_base64(s: &str) -> Vec<u8> {
-    let val = |c: u8| match c {
-        b'A'..=b'Z' => c - b'A',
-        b'a'..=b'z' => c - b'a' + 26,
-        b'0'..=b'9' => c - b'0' + 52,
-        b'+' | b'-' => 62,
-        _ => 63, // '/' | '_'
-    };
-    let clean: Vec<u8> = s.trim().bytes().filter(|c| c.is_ascii_alphanumeric() || b"+/-_".contains(c)).collect();
-    if clean.len() < 2 {
-        return Vec::new();
-    }
-    let padded = clean.len().div_ceil(4) * 4;
-    let placeholders = padded - clean.len();
-    let mut out = Vec::with_capacity(padded / 4 * 3);
-    for q in clean.chunks(4) {
-        let n = q.iter().enumerate().fold(0u32, |n, (i, &c)| n | (val(c) as u32) << (18 - 6 * i));
-        out.extend_from_slice(&[(n >> 16) as u8, (n >> 8) as u8, n as u8]);
-    }
-    out.truncate(padded / 4 * 3 - placeholders);
-    out
 }
 
 /// System isolate `objectRoom(id)` → the room name for INT-STORE routing, or undefined (§4.3).
