@@ -783,22 +783,6 @@ pub fn memory_post(req: &Request, ctx: &ApiCtx) -> Response {
     insert_console(ctx, u, s(&memory_expression(path, value)), true)
 }
 
-/// `parseInt(v)` of a query/body value; NaN when it does not start with a number.
-fn parse_int(v: Option<&Json>) -> f64 {
-    let s = to_string(v);
-    let t = s.trim_start_matches(util::num::is_js_whitespace);
-    let (neg, digits) = match t.strip_prefix('-') {
-        Some(r) => (true, r),
-        None => (false, t.strip_prefix('+').unwrap_or(t)),
-    };
-    let n: String = digits.chars().take_while(char::is_ascii_digit).collect();
-    if n.is_empty() {
-        return f64::NAN;
-    }
-    let x: f64 = n.parse().unwrap_or(f64::NAN);
-    if neg { -x } else { x }
-}
-
 pub(crate) fn segment_id(v: Option<&Json>) -> Option<u8> {
     let id = engine::live::parse_int(&engine::live::V::str(&to_string(v)));
     (!id.is_nan() && (0.0..=99.0).contains(&id)).then_some(id as u8)
@@ -995,17 +979,26 @@ pub fn money_history(req: &Request, ctx: &ApiCtx) -> Response {
     let u = auth!(ctx);
     let view = ctx.published.get();
     let id = view.users[u as usize].id;
-    let page = parse_int(req.param("page").map(|s| Json::Str(s.into())).as_ref());
-    let page = if page.is_nan() || page == 0.0 { 0 } else { page as i64 };
+    let page = engine::live::parse_int(&engine::live::V::str(req.param("page").unwrap_or_default()));
+    let page = if page.is_nan() { 0.0 } else { page };
     let mut list: Vec<&Arc<Obj>> = view.market.money.iter().filter(|d| str_field(d, "user") == Some(id.as_str())).collect();
     let date = |d: &Obj| field(d, "date").map_or(Json::Null, Val::to_json);
     list.sort_by(|a, b| match (date(b), date(a)) {
         (Json::Num(x), Json::Num(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
         (x, y) => to_string(Some(&x)).cmp(&to_string(Some(&y))),
     });
-    let rest: Vec<Json> = list.into_iter().skip((page.max(0) * 20) as usize).take(21).map(|d| d.to_json_obj()).collect();
+    // Loki uses slice(offset) after the storage RPC serializes the offset as JSON
+    let offset = page * 20.0;
+    let start = if !offset.is_finite() {
+        0
+    } else if offset < 0.0 {
+        list.len().saturating_sub((-offset) as usize)
+    } else {
+        offset as usize
+    };
+    let rest: Vec<Json> = list.into_iter().skip(start).take(21).map(|d| d.to_json_obj()).collect();
     let has_more = rest.len() > 20;
-    Response::ok(obj(vec![("page", Json::Num(page as f64)), ("list", Json::Arr(rest.into_iter().take(20).collect())), ("hasMore", Json::Bool(has_more))]))
+    Response::ok(obj(vec![("page", Json::Num(page)), ("list", Json::Arr(rest.into_iter().take(20).collect())), ("hasMore", Json::Bool(has_more))]))
 }
 
 /// Opened as a page, an SVG runs what is in it, on this server's origin. The client and the pages load it as an image,
@@ -1084,6 +1077,36 @@ mod tests {
 
     fn err(j: &Json) -> Option<&str> {
         j.get("error").and_then(Json::as_str)
+    }
+
+    #[test]
+    fn money_history_pages() {
+        let (ctx, h) = fake::ctx(Some(fake::ALICE));
+        let mut world = fake::world();
+        let user = world.users[fake::ALICE as usize].id;
+        Arc::get_mut(&mut world.market).unwrap().money = (1..=21).map(|date| {
+            let mut row = Obj::new();
+            obj_set(&mut row, "user", s(user.as_str()));
+            obj_set(&mut row, "date", Val::Num(date as f64));
+            Arc::new(row)
+        }).collect();
+        ctx.published.set(fake::view(&world));
+        let get = |page: &str| fake::run(money_history, &ctx, "GET", &format!("/x?page={page}"), "").1;
+        let check = |query, page, dates: Vec<i32>, more| {
+            let body = get(query);
+            assert_eq!(body.get("page"), Some(&Json::Num(page)));
+            assert_eq!(body.get("hasMore"), Some(&Json::Bool(more)));
+            let list = body.get("list").unwrap().as_array().unwrap();
+            let actual: Vec<_> = list.iter().map(|d| d.get("date").unwrap().as_f64().unwrap() as i32).collect();
+            assert_eq!(actual, dates);
+        };
+        check("0", 0.0, (2..=21).rev().collect(), true);
+        check("1", 1.0, vec![1], false);
+        assert_eq!(get("0x1"), get("1"));
+        check("-1", -1.0, (1..=20).rev().collect(), false);
+        check("1000000000000000000", 1e18, vec![], false);
+        drop(ctx);
+        h.join().unwrap();
     }
 
     /// node: utils.translateModulesToDb/FromDb on tests/fixtures/user/modules.json inputs.
