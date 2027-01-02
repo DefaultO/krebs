@@ -75,6 +75,20 @@ impl Db {
                 o.remove(key("meta"));
                 docs.push((loki, o));
             }
+            if check_queues && name == "users.console" && c.get("adaptiveBinaryIndices").and_then(Json::as_bool) == Some(true) {
+                // ORDER-CONSOLE-COMMANDS: another user's fetch can rebuild the index before capture
+                // Keep that initial order for replay. build() reverses each queue
+                if let Some(mut ranks) = user_ranks(&docs, &root, c, false) {
+                    for i in 0..docs.len() {
+                        while ranks[i] != i {
+                            let to = ranks[i];
+                            docs.swap(i, to);
+                            ranks.swap(i, to);
+                        }
+                    }
+                    docs.reverse();
+                }
+            }
             if name == "env" {
                 if let Some((_, doc)) = docs.iter().find(|(l, _)| *l == 1.0) {
                     db.env = Some(doc.get(key("data")).and_then(Val::as_obj).cloned().unwrap_or_default());
@@ -85,7 +99,9 @@ impl Db {
             db.colls.push((name.to_string(), docs));
         }
         let pcs = colls.iter().find(|c| c.get("name").and_then(Json::as_str) == Some("users.power_creeps"));
-        let ranks = pcs.and_then(|c| power_creep_ranks(&db, &root, c));
+        // upgradeDb v5 updates every power creep in data order
+        let migrate = db.env.is_some() && db.version.unwrap_or(0.0) < 5.0;
+        let ranks = pcs.and_then(|c| user_ranks(db.docs("users.power_creeps"), &root, c, migrate));
         Ok((db, ranks))
     }
 
@@ -101,8 +117,7 @@ impl Db {
 
 // ORDER-POWER-CREEPS: find({user}) reads the index, find() reads data. Ignore a broken index
 // as a whole so it can neither hide documents nor assign one document another's position
-fn power_creep_ranks(db: &Db, root: &Json, coll: &Json) -> Option<Vec<usize>> {
-    let docs = db.docs("users.power_creeps");
+fn user_ranks(docs: &[(f64, Obj)], root: &Json, coll: &Json, migrate: bool) -> Option<Vec<usize>> {
     let index = coll.get("binaryIndices")?.get("user")?;
     let adaptive = match coll.get("adaptiveBinaryIndices") {
         Some(v) => v.as_bool()?,
@@ -111,8 +126,6 @@ fn power_creep_ranks(db: &Db, root: &Json, coll: &Json) -> Option<Vec<usize>> {
     if index.get("name")?.as_str()? != "user" || coll.get("data")?.as_array()?.len() != docs.len() {
         return None;
     }
-    // upgradeDb v5 updates every row in data order. This dirties a lazy index or moves each row to the front
-    let migrate = db.env.is_some() && db.version.unwrap_or(0.0) < 5.0;
     let dirty = index.get("dirty")?.as_bool()?;
     if !adaptive && (migrate || dirty) {
         return None;

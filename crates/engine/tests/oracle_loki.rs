@@ -90,6 +90,33 @@ fn console_order_survives_export_with_an_adaptive_index() {
     assert_eq!(order(&legacy), ["new", "old"]);
 }
 
+#[test]
+fn replay_uses_the_saved_adaptive_console_order() {
+    use engine::coll::{write, Write};
+    use engine::loki::import_for_replay;
+    let ids = |w: &engine::world::World| {
+        w.users[0].console_queue.iter().map(|d| d.get(Atom::intern("_id")).unwrap().as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    // Another user's fetch rebuilds the index in insertion order, even if that user has no commands
+    let rebuilt = COMMANDS.replace("[1,0]", "[0,1]");
+    assert_eq!(ids(&import(&rebuilt, &opts()).unwrap().0), ["new", "old"]);
+    let mut w = import_for_replay(&rebuilt, &opts()).unwrap();
+    assert_eq!(ids(&w), ["old", "new"]);
+    let last = obj(r#"{"_id":"last","user":"2","hidden":true,"expression":"Memory.winner='last'"}"#);
+    write(&mut w, "users.console", vec![Write::Insert(last)]).unwrap();
+    assert_eq!(ids(&w), ["last", "old", "new"]);
+    let saved = export(&w.view(), Profile::Mmo);
+    assert_eq!(ids(&import_for_replay(&saved, &opts()).unwrap()), ["last", "old", "new"]);
+
+    let mixed = COMMANDS.replace("[1,0]", "[2,0,1]")
+        .replace(r#"{"_id":"old""#, r#"{"_id":"first","user":"2","expression":"1"},{"_id":"old""#);
+    assert_eq!(ids(&import_for_replay(&mixed, &opts()).unwrap()), ["new", "first", "old"]);
+    for order in ["[1,0]", "[0,0]", "[0,2]", "[0]", "[0,0.5]"] {
+        let db = COMMANDS.replace("[1,0]", order);
+        assert_eq!(ids(&import_for_replay(&db, &opts()).unwrap()), ["new", "old"]);
+    }
+}
+
 const POWER_CREEPS: &str = r#"{"databaseVersion":1.5,"collections":[
     {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{}}]},
     {"name":"rooms","data":[]},{"name":"rooms.objects","data":[]},{"name":"market.orders","data":[]},
