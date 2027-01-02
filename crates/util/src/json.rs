@@ -337,10 +337,7 @@ impl Parser<'_> {
         // Fast path: no escapes. Stopping only at ASCII bytes keeps slices on
         // char boundaries.
         let b = self.b;
-        let mut i = start;
-        while i < b.len() && !STRING_STOP[b[i] as usize] {
-            i += 1;
-        }
+        let i = string_end(b, start);
         self.pos = i;
         match b.get(i) {
             Some(b'"') => {
@@ -355,15 +352,15 @@ impl Parser<'_> {
         out.push_str(&self.s[start..self.pos]);
         loop {
             let run = self.pos;
-            loop {
-                match self.peek() {
-                    Some(b'"' | b'\\') => break,
-                    Some(0..=0x1f) => return Err(self.err("control character in string")),
-                    Some(_) => self.pos += 1,
-                    None => return Err(self.err("unterminated string")),
-                }
+            self.pos = string_end(self.b, run);
+            match self.peek() {
+                Some(b'"' | b'\\') => {}
+                Some(_) => return Err(self.err("control character in string")),
+                None => return Err(self.err("unterminated string")),
             }
-            out.push_str(&self.s[run..self.pos]);
+            if self.pos != run {
+                out.push_str(&self.s[run..self.pos]);
+            }
             if self.b[self.pos] == b'"' {
                 self.pos += 1;
                 return Ok(out);
@@ -415,16 +412,48 @@ impl Parser<'_> {
     }
 }
 
+// Start with a scalar scan for short keys and closely spaced escapes
+#[inline(always)]
+fn string_end(bytes: &[u8], mut i: usize) -> usize {
+    let limit = (i + 48).min(bytes.len());
+    while i < limit {
+        if STRING_STOP[bytes[i] as usize] {
+            return i;
+        }
+        i += 1;
+    }
+    long_string_end(bytes, i)
+}
+
+// A bitwise fold lets the compiler check a whole block together. Scan the first
+// matching block byte by byte to stop at the exact ASCII delimiter or control
+#[inline(never)]
+fn long_string_end(bytes: &[u8], mut i: usize) -> usize {
+    for chunk in bytes[i..].as_chunks::<16>().0 {
+        if chunk.iter().fold(false, |stop, &b| stop | string_stop(b)) {
+            return i + chunk.iter().position(|&b| STRING_STOP[b as usize]).unwrap();
+        }
+        i += chunk.len();
+    }
+    while i < bytes.len() && !STRING_STOP[bytes[i] as usize] {
+        i += 1;
+    }
+    i
+}
+
+// Use bitwise comparisons so the compiler can check independent bytes together
+const fn string_stop(b: u8) -> bool {
+    (b < 0x20) | (b == b'"') | (b == b'\\')
+}
+
 /// Bytes that end the fast scan of a string literal: '"', '\\' and controls.
 const STRING_STOP: [bool; 256] = {
     let mut t = [false; 256];
     let mut i = 0;
-    while i < 0x20 {
-        t[i] = true;
+    while i < t.len() {
+        t[i] = string_stop(i as u8);
         i += 1;
     }
-    t[b'"' as usize] = true;
-    t[b'\\' as usize] = true;
     t
 };
 
@@ -600,6 +629,23 @@ mod tests {
         let v = Json::parse(r#"{"a":[1,{}],"b":[],"c":{"d":"e"}}"#).unwrap();
         assert_eq!(v.stringify_pretty(2), "{\n  \"a\": [\n    1,\n    {}\n  ],\n  \"b\": [],\n  \"c\": {\n    \"d\": \"e\"\n  }\n}");
         assert_eq!(v.stringify_pretty(0), v.stringify());
+    }
+
+    #[test]
+    fn string_stops_across_block_boundaries() {
+        for n in 0..32 {
+            let s = format!("{}\u{1f600}{}", "a".repeat(63), "b".repeat(n));
+            let input = format!(r#"["{s}\n{s}", "another long string"]"#);
+            assert_eq!(Json::parse(&input).unwrap().at(0).unwrap().as_str().unwrap(), format!("{s}\n{s}"));
+            assert!(Json::is_container(&input));
+            for prefix in ["", "\\n"] {
+                let lead = format!("[\"{prefix}{s}");
+                let bad = format!("{lead}\x1fmore than one block\"]");
+                let e = Json::parse(&bad).unwrap_err();
+                assert_eq!((e.offset, e.message), (lead.len(), "control character in string"));
+                assert!(!Json::is_container(&bad));
+            }
+        }
     }
 
     #[test]
