@@ -538,7 +538,7 @@ mod tests {
     /// host/system.js on the same bytes.
     fn system_store(rt: &crate::Runtime, bytes: &[u8]) -> Result<String, String> {
         let world = Rooms((0..64).map(|n| format!("W{n}N1")).collect());
-        let guard = RunGuard::enter(RunCtx::new(&world, 0, Vec::new(), 0, 0, RunMeter::start(Meter::Thread, 0.0), Meter::Thread.deadline_clock()));
+        let guard = RunGuard::enter(RunCtx::new(&world, 0, Vec::new(), 0, 0, RunMeter::start(Meter::Thread, Default::default()), Meter::Thread.deadline_clock()));
         let r = crate::host::store(rt, bytes, "user1").map(|s| Json::parse(&s).unwrap().stringify());
         drop(guard);
         r
