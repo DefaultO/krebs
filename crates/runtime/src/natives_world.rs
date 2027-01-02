@@ -537,6 +537,38 @@ mod tests {
     }
 
     #[test]
+    fn blocked_room_can_change_an_earlier_matrix_in_a_nested_search() {
+        with_search(|scope| {
+            let js = r#"
+                function trial(nested) {
+                    const calls = [], m = new Uint8Array(2500);
+                    // W2N1 has one exit at (49,25) and a wall with a gap at (30,2)
+                    for (let i = 0; i < 50; i++)
+                        m[i] = m[2450 + i] = m[50 * i] = m[50 * i + 49] = 255;
+                    m[2450 + 25] = 0;
+                    for (let y = 1; y < 49; y++) if (y !== 2) m[1500 + y] = 255;
+                    const search = (x, goal, cb) => N.nativeMod.search({xx:x, yy:6325},
+                        [{range:0, pos:{xx:goal, yy:6325}}], cb, 1, 5, 2, 2000, 2000, false, 1.2);
+                    let inner = null;
+                    const r = search(6299, 6255, x => {
+                        calls.push(x);
+                        if (x === 125) return m;
+                        // A nested search through W1N1 clears the wall before W1N1 is blocked
+                        if (nested) inner = search(6305, 6310, x => {
+                            calls.push(x);
+                            m.fill(0, 1501, 1549);
+                        }).cost;
+                        return false;
+                    });
+                    return [calls, inner, r.cost, r.ops, r.incomplete, r.path.length, r.path.at(-1)];
+                }
+                JSON.stringify([trial(false), trial(true), trial(false)])
+            "#;
+            assert_eq!(eval(scope, js), "[[[125,126],null,48,64,false,48,[6298,6324]],[[125,126,126],5,44,64,false,44,[6298,6325]],[[125,126],null,48,64,false,48,[6298,6324]]]");
+        });
+    }
+
+    #[test]
     fn nested_searches_stop_and_their_finders_go() {
         with_search(|scope| {
             let js = format!(
