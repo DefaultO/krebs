@@ -94,11 +94,11 @@ pub struct Saved {
 /// P2: save every run of this tick in user creation order (§2.2). `world.manual_intents` (INT-MANUAL) are
 /// consumed into the buckets first: the API calls arrived in P0, before any runner save.
 pub fn save_run(w: &mut World, outs: Vec<RunOutput>) -> Saved {
-    save_run_at(w, outs, policy::real_now_ms("CLK-NOTIFY") as f64)
+    save_run_at(w, outs, &mut || policy::real_now_ms("CLK-NOTIFY") as f64)
 }
 
-/// `save_run` with the real-clock reading of CLK-NOTIFY passed in (tests pin it).
-fn save_run_at(w: &mut World, mut outs: Vec<RunOutput>, now: f64) -> Saved {
+/// The driver samples CLK-NOTIFY for each notification (tests supply a clock)
+fn save_run_at(w: &mut World, mut outs: Vec<RunOutput>, now: &mut dyn FnMut() -> f64) -> Saved {
     // Stored commands are already in the room, even when this tick's runner skips the user
     let mut s = Saved { buckets: std::mem::take(&mut w.replay_rooms), ..Saved::default() };
     for (room, user, id, intent) in std::mem::take(&mut w.manual_intents) {
@@ -123,7 +123,7 @@ struct ExactNames {
     index: Option<HashMap<Arc<str>, UserIdx>>,
 }
 
-fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64, names: &mut ExactNames) {
+fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: &mut dyn FnMut() -> f64, names: &mut ExactNames) {
     let u = o.user;
     let max = w.config.cpu_max_per_tick as f64;
     let bucket_size = w.config.cpu_bucket_size as f64;
@@ -178,6 +178,12 @@ fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64, names: &mut Ex
     // vanilla: runner.js:18-46 saveResult
     let billed = matches!(o.status, RunStatus::Done | RunStatus::PartialError);
     let error = o.error.filter(|e| !e.is_empty());
+    // The driver's console error waits for users.findOne while notify runs on the resolved promise
+    if let Some(ui) = &o.intents {
+        if billed && !ui.notify.is_empty() {
+            notify(w, u, &ui.notify, now);
+        }
+    }
     if npc {
         // vanilla: index.js:355-366, 377-385 NPC consoles go to stdout only
         if billed && !o.console_log.is_empty() {
@@ -188,12 +194,12 @@ fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64, names: &mut Ex
         }
     } else if billed {
         if let Some(e) = &error {
-            error_notification(w, u, e, now);
+            error_notification(w, u, e, now());
         }
         s.console.push((u, o.console_log, o.console_results, error));
     } else if let Some(e) = error {
         // a failed make() resolves to `{error}` alone (make.js:137, :283-293, :303): the run's console is lost
-        error_notification(w, u, &e, now);
+        error_notification(w, u, &e, now());
         s.console.push((u, Vec::new(), Vec::new(), Some(e)));
     }
     if !billed {
@@ -222,9 +228,6 @@ fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64, names: &mut Ex
     }
     if let Some(ui) = o.intents {
         // vanilla: index.js:180-243 saveUserIntents
-        if !ui.notify.is_empty() {
-            notify(w, u, &ui.notify, now);
-        }
         if let Some(g) = ui.global {
             let arrival = w.global_intents.len() as u32;
             w.global_intents.push(GlobalIntentsDoc { user: u, from_api: false, arrival, intents: g });
@@ -360,13 +363,14 @@ fn active_foreign_segment(w: &mut World, u: UserIdx, afs: Val, names: &mut Exact
 }
 
 /// index.js:185-227 (INT-NOTIFY). Real clock: CLK-NOTIFY.
-fn notify(w: &mut World, u: UserIdx, list: &[Val], now: f64) {
+fn notify(w: &mut World, u: UserIdx, list: &[Val], clock: &mut dyn FnMut() -> f64) {
     let uid: Arc<str> = w.users[u as usize].id.as_str().into();
     for n in list.iter().take(20) {
         let n = n.as_obj();
         let field = |k: &str| v(n.and_then(|o| o.get(Atom::intern(k))));
         // `< 0 → 0`, `> 1440 → 1440` (NaN passes through, as `clamp` keeps it), then `*= 60 * 1000`
         let gi = (live::to_number(&field("groupInterval")).clamp(0.0, 1440.0) * 60000.0).floor();
+        let now = clock();
         let date = if gi != 0.0 && !gi.is_nan() { (now / gi).ceil() * gi } else { now };
         let message = utf16_prefix(&live::to_js_string(&field("message")), 500);
         // users.notifications.update({$and: [{user}, {message}, {date}, {type: 'msg'}]}, {$inc: {count: 1}}, {upsert})
@@ -1113,6 +1117,49 @@ mod tests {
         Val::Obj(o).to_json()
     }
 
+    #[test]
+    fn notification_clock_per_message() {
+        let mut w = world(&[Json::parse(r#"{"_id":"u","cpu":100,"cpuAvailable":0}"#).unwrap()], &[], None);
+        let intents = Json::parse(r#"{"notify":[
+            {"message":"x","groupInterval":1},{"message":"x","groupInterval":1},{"message":"x","groupInterval":1},
+            {"message":"x","groupInterval":0},{"message":"x"}
+        ]}"#).unwrap();
+        let mut run = super::output(0, RunStatus::Done, None);
+        run.intents = Some(user_intents(&intents, 5, &[]));
+        let mut times = [59_999.0, 60_000.0, 60_001.0, 60_002.0, 60_003.0].into_iter();
+        save_run_at(&mut w, vec![run], &mut || times.next().unwrap());
+
+        let rows = &w.users[0].inbox.notifications;
+        let dates: Vec<_> = rows.iter().map(|d| (num(d.get(atom!("date"))), num(d.get(atom!("count"))))).collect();
+        assert_eq!(dates, [(60_000.0, 2.0), (120_000.0, 1.0), (60_002.0, 1.0), (60_003.0, 1.0)]);
+    }
+
+    #[test]
+    fn notification_clock_before_console_error() {
+        let mut w = world(&[Json::parse(r#"{"_id":"u","cpu":100,"cpuAvailable":0}"#).unwrap()], &[], None);
+        let intents = Json::parse(r#"{"notify":[{"message":"hello","groupInterval":1}]}"#).unwrap();
+        let mut times = [1_799_000.0, 1_799_999.0, 1_800_001.0].into_iter();
+        for (status, error) in [(RunStatus::Done, None), (RunStatus::PartialError, Some("oops"))] {
+            let mut run = super::output(0, status, error);
+            run.intents = Some(user_intents(&intents, 1, &[]));
+            save_run_at(&mut w, vec![run], &mut || times.next().unwrap());
+        }
+
+        let rows = &w.users[0].inbox.notifications;
+        let entries: Vec<_> = rows.iter().map(|d| {
+            (d.get(atom!("type")).and_then(Val::as_str), num(d.get(atom!("date"))), num(d.get(atom!("count"))))
+        }).collect();
+        assert_eq!(entries, [(Some("msg"), 1_800_000.0, 2.0), (Some("error"), 3_600_000.0, 1.0)]);
+    }
+
+    #[test]
+    fn notification_clock_unused_without_notifications() {
+        let mut w = world(&[Json::parse(r#"{"_id":"u"}"#).unwrap()], &[], None);
+        let mut clock = || panic!("unexpected CLK-NOTIFY read");
+        save_run_at(&mut w, vec![], &mut clock);
+        save_run_at(&mut w, vec![super::output(0, RunStatus::Done, None)], &mut clock);
+    }
+
     /// RUN-SKIP, CPU-NEGATIVE-SKIP, RUN-DEACTIVATE, CPU-LIMIT, CPU-BUCKET-UPDATE, segment settings, visuals,
     /// cpu stats, RUN-MEMORY-LIMIT, INT-SAVE, INT-NOTIFY and console errors, against the official code.
     #[test]
@@ -1191,7 +1238,8 @@ mod tests {
                     }
                 }
             };
-            let saved = save_run_at(&mut w, outs, s("now").as_f64().unwrap());
+            let now = s("now").as_f64().unwrap();
+            let saved = save_run_at(&mut w, outs, &mut || now);
 
             // users collection
             let docs: Vec<Json> = w.users.iter().map(|x| Val::Obj((*x.doc).clone()).to_json()).collect();

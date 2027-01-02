@@ -498,7 +498,7 @@ pub fn install(w: &mut World, results: Vec<RoomResult>) {
             w.active.insert(room);
         }
         for (user, message) in r.notifications {
-            send_notification(w, user, &message);
+            send_notification(w, user, &message, || policy::real_now_ms("CLK-NOTIFY"));
         }
         // ponytail: `history` and `stats` go to the history and stats mods, which have no sink in `World`
         // yet (interface request); they are dropped here.
@@ -1709,14 +1709,16 @@ pub(crate) fn apply_user_ops(w: &mut World, ops: Vec<bulk::DbOp>) {
 /// type:'msg'}, {$set: {…, date: now}, $inc: {count: 1}}, {upsert: true})`: every matching doc is updated
 /// (runner notifications are dated ahead by `groupInterval`, so same-text docs can coexist), else one is
 /// inserted; real clock (CLK-NOTIFY).
-fn send_notification(w: &mut World, user: UserIdx, message: &str) {
+fn send_notification(w: &mut World, user: UserIdx, message: &str, mut clock: impl FnMut() -> i64) {
     let Some(state) = w.users.get(user as usize) else { return };
-    let now = policy::real_now_ms("CLK-NOTIFY") as f64;
+    // The driver samples Date.now() for the query and again for the update
+    let cutoff = clock() as f64;
+    let date = clock() as f64;
     let uid: Arc<str> = state.id.as_str().into();
     let upsert = |mut doc: Obj| {
         doc.set(atom!("user"), Val::Str(uid.clone()));
         doc.set(atom!("message"), Val::Str(message.into()));
-        doc.set(atom!("date"), Val::Num(now));
+        doc.set(atom!("date"), Val::Num(date));
         doc.set(atom!("type"), Val::Str("msg".into()));
         // $inc: doc[key] = (doc[key] || 0) + 1
         let count = js_add(&or0(doc.get(atom!("count")).map_or(V::Undef, live::from_val)), &V::Num(1.0));
@@ -1729,7 +1731,7 @@ fn send_notification(w: &mut World, user: UserIdx, message: &str) {
         if n.get(atom!("user")).and_then(Val::as_str) == Some(&*uid)
             && n.get(atom!("message")).and_then(Val::as_str) == Some(message)
             && n.get(atom!("type")).and_then(Val::as_str) == Some("msg")
-            && n.get(atom!("date")).and_then(Val::as_f64).is_some_and(|d| d <= now)
+            && n.get(atom!("date")).and_then(Val::as_f64).is_some_and(|d| d <= cutoff)
         {
             *n = Arc::new(upsert((**n).clone()));
             hit = true;
@@ -3346,15 +3348,17 @@ pub(crate) mod tests {
         let mut w = test_world(&f, vec![snapshot(&[])]);
         let msg = "Your creep c1 in room W1N1 is under attack!";
         let old = |id: &str, date: f64, count: &str| Arc::new(obj_of(&format!(r#"{{"_id":"{id}","user":"u1","message":"{msg}","date":{date},"type":"msg","count":{count}}}"#)));
-        let future = 1e15;
+        let future = 8.0;
         let notifications = vec![old("n1", 5.0, "2"), old("n2", future, "1"), old("n3", 7.0, r#""4""#)];
         w.users[U1 as usize] = Arc::new(UserState { inbox: Arc::new(Inbox { notifications, messages: Vec::new() }), ..clone_user(&w.users[U1 as usize]) });
-        send_notification(&mut w, U1, msg);
+        let mut times = [7, 8].into_iter();
+        send_notification(&mut w, U1, msg, || times.next().unwrap());
         let n = &w.users[U1 as usize].inbox.notifications;
         assert_eq!(n.len(), 3, "a match exists: no insert");
         let field = |i: usize, k| n[i].get(k).cloned().unwrap();
         assert_eq!(field(0, atom!("count")), Val::Num(3.0));
-        assert!(field(0, atom!("date")).as_f64().unwrap() > 7.0);
+        assert_eq!(field(0, atom!("date")), Val::Num(8.0));
+        assert_eq!(field(2, atom!("date")), Val::Num(8.0));
         assert_eq!((field(1, atom!("count")), field(1, atom!("date"))), (Val::Num(1.0), Val::Num(future)), "dated ahead: untouched");
         assert_eq!(field(2, atom!("count")), Val::Str("41".into()), "$inc is `(doc.count || 0) + 1`");
     }
