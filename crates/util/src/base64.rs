@@ -3,19 +3,20 @@
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 pub fn encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
+    let group = |[a, b, c]: [u8; 3]| {
+        let n = u32::from_be_bytes([0, a, b, c]);
+        [18, 12, 6, 0].map(|shift| ALPHABET[((n >> shift) & 63) as usize])
+    };
+    let (triples, tail) = data.as_chunks::<3>();
+    let mut out = Vec::with_capacity(data.len().div_ceil(3) * 4);
+    for &triple in triples {
+        out.extend_from_slice(&group(triple));
     }
-    out
+    if !tail.is_empty() {
+        let [a, b, c, _] = group([tail[0], *tail.get(1).unwrap_or(&0), 0]);
+        out.extend_from_slice(&[a, b, if tail.len() == 2 { c } else { b'=' }, b'=']);
+    }
+    String::from_utf8(out).expect("base64 is ASCII")
 }
 
 /// Decodes base64; padding is optional. Returns None on any character outside
