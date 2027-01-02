@@ -37,6 +37,31 @@ fn loki_upgrade_oracle() {
     assert!(n > 0, "no fixtures in {}", dir.display());
 }
 
+#[test]
+fn market_bulk_edits_earlier_inserts() {
+    use engine::coll::{write, Write};
+
+    let (mut w, _) = import(r#"{"collections":[{"name":"users","data":[]}]}"#, &opts()).unwrap();
+    for name in ["market.orders", "transactions", "market.stats", "users.money", "users.resources"] {
+        let start = w.next_seq;
+        let ops = vec![
+            Write::Insert(obj(r#"{"_id":"a","amount":1}"#)),
+            Write::Insert(obj(r#"{"_id":"b","amount":2}"#)),
+            Write::Remove("a".into()),
+            Write::Replace("b".into(), obj(r#"{"_id":"b","amount":3}"#)),
+            Write::Insert(obj(r#"{"_id":"a","amount":4}"#)),
+        ];
+        assert_eq!(write(&mut w, name, ops).unwrap().len(), 3);
+        let rows = engine::loki::collection(&w.view(), name).unwrap();
+        let docs: Vec<_> = rows.iter().map(|(_, text)| obj(text)).collect();
+        assert_eq!(docs, [obj(r#"{"_id":"b","amount":3}"#), obj(r#"{"_id":"a","amount":4}"#)], "{name}");
+        if name == "market.orders" {
+            assert_eq!(w.market.orders[0].seq, start + 1);
+            assert_eq!(w.market.orders[1].seq, start + 2);
+        }
+    }
+}
+
 use engine::doc::{Atom, Doc, Obj, Val};
 use engine::hooks::EngineHooks;
 use engine::loki::{export, import, ImportOpts};
