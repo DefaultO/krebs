@@ -176,9 +176,9 @@ impl<S: Stages> TickLoop<S> {
         let mut saved = make::save_run(w, outs);
         self.times.bot_cpu_ms += saved.cpu.iter().filter(|c| c.1 != make::CPU_ERROR).map(|c| c.1 as f64).sum::<f64>();
         if self.print_console {
-            for (u, log, _, err) in &saved.console {
+            for (u, log, results, err) in &saved.console {
                 let name = w.users[*u as usize].doc.get(engine::doc::Atom::intern("username")).and_then(engine::doc::Val::as_str).unwrap_or("?");
-                for line in log.iter().chain(err) {
+                for line in log.iter().chain(results).chain(err) {
                     println!("[{name} @{}] {line}", w.time);
                 }
             }

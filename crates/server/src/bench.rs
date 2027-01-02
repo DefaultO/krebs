@@ -1,8 +1,8 @@
 //! `chitin bench`: N bot players on a generated world, run headless on the real runtime and processor, with
 //! the tick stages timed (§2.9 targets). Bots are placed as `bots.spawn` places them (CLI-BOTS-SPAWN): a user, a
 //! code branch, Memory `{}`, a spawn near the controller, the controller claimed at level 1, the room active.
-//!   chitin bench [--bots N] [--world WxH] [--ticks T] [--warmup W] [--bot main.js|dir] [--runner-threads N]
-//!                [--max-memory-mb M] [--mods a,b] [--scenario file.json [--tile N] | --load dir] [--save dir]
+//!   chitin bench [--bots N] [--world WxH] [--ticks T] [--warmup W] [--runner-threads N]
+//!                [--max-memory-mb M] [--mods a,b] [--bot main.js|dir | --scenario file.json [--tile N] | --load dir] [--save dir]
 //!                [--console] [--p3-repeat N] [--report-every N] [--save-every N]
 //! `--scenario` runs a screeps-sim scenario (its rooms, players and their bots) instead of generated bot rooms,
 //! `--tile N` N copies of it side by side (capacity, ARCHITECTURE.md §2.9); `--console` prints every run's console
@@ -14,7 +14,8 @@
 //! the repeats; `CHITIN_NATIVE_PROFILE_P3` samples them too). `--report-every N` prints an `every {json}` line of what
 //! the last N ticks cost and held, and `--save-every N` writes a checkpoint to `<save>/<tick>/`: a run's cost by age.
 //! Every player VM holds its own V8 heap (~12 MB each with the M1 bot), so the run is capped at M MB (default
-//! 4096): refused up front when the bots alone would pass it, stopped as soon as the process does.
+//! 4096). Check the requested bots before generation. On a loaded world, count potential runners
+//! before the first tick. Check process memory after every tick
 //! Profiling: the JS tick is split by `natives.mark` calls (host/prelude.js, driver/runtime.js; `mark(4..35)` in
 //! any JS file adds a numbered probe). `CHITIN_JS_PROFILE=<µs>` samples the JS stack of running VMs that often and
 //! prints the hottest functions and lines (`CHITIN_JS_PROFILE_TOP=<n>` rows), GC pauses and per-space heap sizes;
@@ -36,7 +37,7 @@ use util::json::Json;
 const M1_BOT: &str = include_str!("../../../tools/bots/m1/main.js");
 
 fn obj(j: Json) -> Obj {
-    match Val::from_json(&j) {
+    match Val::from_trusted_json(&j) {
         Val::Obj(o) => o,
         _ => unreachable!(),
     }
@@ -284,27 +285,25 @@ fn load_scenario(cfg: &Config, path: &str, copies: usize) -> World {
     w
 }
 
-/// `--load <dir>`: the checkpoint in `dir`, as `serve` loads one.
+/// Load the checkpoint as `serve` does, but leave a legacy db.json in place
 fn load_state(cfg: &Config, spec: &Json, dir: &str) -> World {
     let dir = std::path::Path::new(dir);
     let fail = |e: &dyn std::fmt::Display| -> ! { crate::fail(&format!("{}: {e}", engine::persist::path(dir).display())) };
-    let (mut w, report) = engine::persist::load(dir, &crate::import_opts(cfg, spec)).unwrap_or_else(|| fail(&"no world")).unwrap_or_else(|e| fail(&e));
+    let (mut w, report) = engine::persist::load_read_only(dir, &crate::import_opts(cfg, spec)).unwrap_or_else(|| fail(&"no world")).unwrap_or_else(|e| fail(&e));
     crate::report_import(&report);
-    let mut compat = cfg.compat.clone();
-    compat.profile = w.compat.profile;
-    w.compat = Arc::new(compat);
+    crate::apply_config(&mut w, cfg);
     w
 }
 
 /// `--tile N`: the scenario's rooms and players N times side by side, in a grid `ceil(√N)` copies wide. Each copy moves
 /// by whole sectors (every room keeps its kind) and at least one walled room away from the next, and gets its own
 /// ids (copy k in the first two hex digits of every 24-digit id) and usernames (`name_k` from the second copy on),
-/// rewritten everywhere in its rooms and players, Memory and flag names included. The first copy starts at its
+/// rewritten in rooms and players, including Memory and flag names. Code paths stay fixed. The first copy starts at its
 /// sector's corner (E10S30 becomes E0S0): bots that read room numbers as two digits need every copy
 /// below 100, so at most a 3×3 grid of a 21-room-wide region.
 fn tile(sc: &Json, copies: usize) -> Result<Json, String> {
     let rooms = sc.get("rooms").and_then(Json::as_array).ok_or("no rooms")?;
-    let players = sc.get("players").and_then(Json::as_array).cloned().unwrap_or_default();
+    let mut players = sc.get("players").and_then(Json::as_array).cloned().unwrap_or_default();
     if copies > 256 {
         return Err("--tile: at most 256 copies".into());
     }
@@ -325,6 +324,11 @@ fn tile(sc: &Json, copies: usize) -> Result<Json, String> {
     let cols = (1..).find(|c| c * c >= copies).unwrap_or(1);
     let names: Vec<String> = players.iter().filter_map(|p| p.get("username").and_then(Json::as_str)).map(String::from).collect();
     let letters = (if west { b'W' } else { b'E' }, if north { b'N' } else { b'S' });
+    // Code paths are relative to the scenario file and can contain room names, ids or usernames
+    let paths: Vec<_> = players.iter_mut().map(|p| {
+        let Json::Obj(fields) = p else { return None };
+        fields.iter().position(|(k, _)| k == "code").map(|i| (i, fields.remove(i)))
+    }).collect();
     let text = Json::Arr(vec![Json::Arr(rooms.clone()), Json::Arr(players)]).stringify();
     let (mut all_rooms, mut all_players) = (Vec::new(), Vec::new());
     for k in 0..copies {
@@ -337,7 +341,12 @@ fn tile(sc: &Json, copies: usize) -> Result<Json, String> {
             }
         }
         let Ok(Json::Arr(mut parts)) = Json::parse(&t) else { return Err("--tile: the rewritten scenario is not JSON".into()) };
-        let (Some(Json::Arr(p)), Some(Json::Arr(r))) = (parts.pop(), parts.pop()) else { return Err("--tile: no rooms".into()) };
+        let (Some(Json::Arr(mut p)), Some(Json::Arr(r))) = (parts.pop(), parts.pop()) else { return Err("--tile: no rooms".into()) };
+        for (player, path) in p.iter_mut().zip(&paths) {
+            if let (Json::Obj(fields), Some((i, code))) = (player, path) {
+                fields.insert((*i).min(fields.len()), code.clone());
+            }
+        }
         all_rooms.extend(r);
         all_players.extend(p);
     }
@@ -431,25 +440,34 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+#[derive(Default)]
+struct LastReport {
+    times: PhaseTimes,
+    stages: [(u64, u64); runtime::timing::STAGES.len()],
+}
+
 /// `--report-every n`: what a stretch of n ticks cost and what the world held at its end, as one line of JSON, so a long
 /// run shows which stage grows and what grew with it.
-fn stretch(t: &PhaseTimes, wall: f64, rt: &runtime::Runtime, w: &World) {
-    let run = runtime::timing::take();
-    let bytes = runtime::timing::take_bytes();
-    let ticks = t.ticks.max(1) as f64;
+fn stretch(last: &mut LastReport, t: &PhaseTimes, wall: f64, rt: &runtime::Runtime, w: &World) {
+    let before = std::mem::replace(last, LastReport { times: t.clone(), stages: runtime::timing::stage_totals() });
+    let prev = &before.times;
+    let ticks = (t.ticks - prev.ticks).max(1) as f64;
+    let rooms = t.rooms - prev.rooms;
     let per_tick = |ns: u64| ns as f64 / 1e6 / ticks;
-    let mut line = format!("{{\"tick\":{},\"ms\":{:.3},\"rooms\":{:.1},\"roomUs\":{:.1},\"botCpu\":{:.2}", w.time, wall * 1000.0 / ticks, t.rooms as f64 / ticks, t.room_ns as f64 / 1e3 / t.rooms.max(1) as f64, t.bot_cpu_ms / ticks);
-    for (name, ns) in PHASES.iter().zip(t.ns) {
-        line.push_str(&format!(",\"{name}\":{:.3}", per_tick(ns)));
+    let mut line = format!("{{\"tick\":{},\"ms\":{:.3},\"rooms\":{:.1},\"roomUs\":{:.1},\"botCpu\":{:.2}", w.time, wall * 1000.0 / ticks, rooms as f64 / ticks, (t.room_ns - prev.room_ns) as f64 / 1e3 / rooms.max(1) as f64, (t.bot_cpu_ms - prev.bot_cpu_ms) / ticks);
+    for (i, name) in PHASES.iter().enumerate() {
+        line.push_str(&format!(",\"{name}\":{:.3}", per_tick(t.ns[i] - prev.ns[i])));
     }
-    for (i, (name, ns)) in runtime::timing::STAGES.iter().zip(run).enumerate() {
-        line.push_str(&format!(",\"{name}\":{:.3},\"{name} KB\":{:.0}", per_tick(ns), bytes[i] as f64 / 1024.0 / ticks));
+    for (i, name) in runtime::timing::STAGES.iter().enumerate() {
+        let (ns, bytes) = last.stages[i];
+        let (prev_ns, prev_bytes) = before.stages[i];
+        line.push_str(&format!(",\"{name}\":{:.3},\"{name} KB\":{:.0}", per_tick(ns - prev_ns), (bytes - prev_bytes) as f64 / 1024.0 / ticks));
     }
     let s = rt.stats();
     let kind = |d: &&engine::doc::DocRef| d.obj.get(Atom::intern("type")).and_then(Val::as_str) == Some("creep");
     let objects = w.rooms.iter().map(|r| r.objects.iter().count()).sum::<usize>();
     let creeps = w.rooms.iter().flat_map(|r| r.objects.iter()).filter(kind).count();
-    line.push_str(&format!(",\"heapMb\":{:.1},\"heapPhysicalMb\":{:.1},\"processMb\":{:.0},\"objects\":{objects},\"creeps\":{creeps},\"errors\":{}}}", s.heap_used_mb, s.heap_physical_mb, util::sys::process_memory() as f64 / 1048576.0, t.errors));
+    line.push_str(&format!(",\"heapMb\":{:.1},\"heapPhysicalMb\":{:.1},\"processMb\":{:.0},\"objects\":{objects},\"creeps\":{creeps},\"errors\":{}}}", s.heap_used_mb, s.heap_physical_mb, util::sys::process_memory() as f64 / 1048576.0, t.errors - prev.errors));
     println!("every {line}");
 }
 
@@ -497,24 +515,31 @@ fn report(label: &str, t: &PhaseTimes, wall: f64, rt: &runtime::Runtime, w: &Wor
     }
 }
 
+fn check_memory(bots: usize, max_mb: u64) {
+    const MB_PER_BOT: u128 = 20;
+    let need = bots as u128 * MB_PER_BOT;
+    if need > max_mb as u128 {
+        crate::fail(&format!("{bots} bots need about {need} MB (~{MB_PER_BOT} MB per VM), over --max-memory-mb {max_mb}"));
+    }
+}
+
 pub fn run(cfg: Config, args: &Args) {
     runtime::init_v8();
     runtime::timing::BENCH.store(true, std::sync::atomic::Ordering::Relaxed);
     let num = |k: &str, d: u64| args.flag(k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(d);
     let (bots, ticks, warmup) = (num("bots", 100) as usize, num("ticks", 200), num("warmup", 20));
     let max_mb = num("max-memory-mb", 4096);
-    const MB_PER_BOT: u64 = 20;
-    if bots as u64 * MB_PER_BOT > max_mb {
-        crate::fail(&format!("{bots} bots need about {} MB (~{MB_PER_BOT} MB per VM), over --max-memory-mb {max_mb}", bots as u64 * MB_PER_BOT));
+    let source = (args.flag("load"), args.flag("scenario"));
+    let generated = matches!(source, (None, None));
+    if generated {
+        check_memory(bots, max_mb);
     }
     let modules = args.flag("bot").map(load_bot).unwrap_or_else(|| Json::Obj(vec![("main".into(), s(M1_BOT))]));
-    let data = std::env::temp_dir().join(format!("chitin-bench-{}", std::process::id()));
-    std::fs::create_dir_all(&data).unwrap();
     let spec = crate::new_spec(&cfg);
 
     let started = Instant::now();
     let pool = util::pool::Pool::new(crate::logical_cores());
-    let mut w = match (args.flag("load"), args.flag("scenario")) {
+    let mut w = match source {
         (Some(dir), _) => {
             let w = load_state(&cfg, &spec, dir);
             println!("world: {} rooms, {} users loaded at tick {} in {:.1} s", w.rooms.len(), w.users.len(), w.time, started.elapsed().as_secs_f64());
@@ -535,6 +560,11 @@ pub fn run(cfg: Config, args: &Args) {
             w
         }
     };
+    if !generated && (warmup > 0 || ticks > 0) {
+        check_memory(engine::runner::make::potential_runners(&w), max_mb);
+    }
+    let data = std::env::temp_dir().join(format!("chitin-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&data).unwrap();
     println!("memory before the runtime: {:.0} MB", util::sys::process_memory() as f64 / 1048576.0);
     let env = &w.env;
     w.env = Arc::new(engine::world::EnvState { tick_rate_ms: 0, paused: false, last_accessible_update: env.last_accessible_update, status_dirty: env.status_dirty });
@@ -599,13 +629,13 @@ pub fn run(cfg: Config, args: &Args) {
     let sampler = crate::sampler::start_from_env();
     let t1 = Instant::now();
     let (every, save_every) = (num("report-every", 0), num("save-every", 0));
+    let mut last = LastReport::default();
     let mut stretch_from = Instant::now();
     for i in 1..=ticks {
         lp.tick(&mut w);
         progress(&w, &mut since);
         if every > 0 && i % every == 0 {
-            stretch(&lp.times, stretch_from.elapsed().as_secs_f64(), &rt, &w);
-            lp.times = PhaseTimes::default();
+            stretch(&mut last, &lp.times, stretch_from.elapsed().as_secs_f64(), &rt, &w);
             stretch_from = Instant::now();
         }
         if save_every > 0 && i % save_every == 0 {
@@ -634,6 +664,49 @@ pub fn run(cfg: Config, args: &Args) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn loading_a_legacy_benchmark_leaves_the_input_unchanged() {
+        use super::{Args, Config};
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("krebs-bench-input-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("krebs.json");
+        fs::write(&file, "{}").unwrap();
+        let cfg = Config::load(&Args::parse(&["bench".into(), "--config".into(), file.to_str().unwrap().into()])).unwrap();
+        let db = r#"{"collections":[{"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":47}}]}]}"#;
+        fs::write(dir.join("db.json"), db).unwrap();
+        fs::write(dir.join("db.json.migrated"), "older world").unwrap();
+        for _ in 0..2 {
+            let loaded = super::load_state(&cfg, &crate::new_spec(&cfg), dir.to_str().unwrap());
+            assert_eq!(loaded.time, 47);
+            assert_eq!(fs::read_to_string(dir.join("db.json.migrated")).unwrap(), "older world");
+            assert_eq!(fs::read_to_string(dir.join("db.json")).unwrap(), db);
+            assert!(!dir.join("world.bin").exists() && !dir.join("world.bin.prev").exists());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn loaded_bench_uses_engine_settings_and_keeps_the_saved_profile() {
+        use super::{Args, Config, Json};
+
+        let dir = std::env::temp_dir().join(format!("krebs-bench-config-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("krebs.json");
+        std::fs::write(&file, r#"{"engine":{"cpuMaxPerTick":123,"cpuBucketSize":456,"disabledCronjobs":["genStrongholds"]}}"#).unwrap();
+        let cfg = Config::load(&Args::parse(&["bench".into(), "--config".into(), file.to_str().unwrap().into()])).unwrap();
+        let spec = Json::parse(r#"{"profile":"mmo"}"#).unwrap();
+        let (w, _) = engine::loki::import(r#"{"collections":[]}"#, &crate::import_opts(&cfg, &spec)).unwrap();
+        engine::persist::save(&dir, &w.view(), w.compat.profile).unwrap();
+
+        let loaded = super::load_state(&cfg, &crate::new_spec(&cfg), dir.to_str().unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(loaded.compat.profile, engine::policy::Profile::Mmo);
+        assert_eq!((loaded.config.cpu_max_per_tick, loaded.config.cpu_bucket_size), (123, 456));
+        assert_eq!(loaded.config.disabled_cronjobs, ["genStrongholds"]);
+    }
+
+    #[test]
     fn base64() {
         let back = |s: &str| engine::runner::data::buffer_from_base64(&super::base64(s.as_bytes()));
         for s in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
@@ -641,6 +714,26 @@ mod tests {
         }
         assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(super::base64(b"fo"), "Zm8=");
+    }
+
+    #[test]
+    fn bench_keeps_long_escaped_module_names() {
+        use super::{Json, Val};
+
+        let dir = std::env::temp_dir().join(format!("krebs-bench-bot-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        // Escaping the dots expands an 87-byte file stem to a 259-byte document key
+        let name = format!("{}z", "a.".repeat(43));
+        let source = "module.exports = 42;";
+        std::fs::write(dir.join("main.js"), format!("module.exports.loop = () => require('{name}');")).unwrap();
+        std::fs::write(dir.join(format!("{name}.js")), source).unwrap();
+        let modules = super::load_bot(dir.to_str().unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let branch = super::obj(Json::Obj(vec![("modules".into(), modules)]));
+        let stored = Val::Obj(branch).to_json();
+        let key = format!("{}z", "a$DOT$".repeat(43));
+        assert_eq!(stored.get("modules").unwrap().get(&key).and_then(Json::as_str), Some(source));
     }
 
     #[test]
@@ -672,6 +765,22 @@ mod tests {
             )
         );
         assert!(super::tile(&Json::parse(r#"{"rooms":[{"name":"E1S1"},{"name":"W1S1"}]}"#).unwrap(), 2).is_err());
+    }
+
+    #[test]
+    fn tile_preserves_bot_paths() {
+        use util::json::Json;
+        let sc = Json::parse(
+            r#"{"rooms":[{"name":"E11S31"}],"players":[
+                {"username":"Bob","code":"Bob","id":"111111111111111111111111"},
+                {"username":"code","code":"E11S31/0123456789abcdef01234567/main.js","id":"222222222222222222222222"}]}"#,
+        )
+        .unwrap();
+        let tiled = super::tile(&sc, 2).unwrap();
+        let players = tiled.get("players").unwrap().as_array().unwrap();
+        let paths: Vec<_> = players.iter().map(|p| p.get("code").and_then(Json::as_str)).collect();
+        let path = "E11S31/0123456789abcdef01234567/main.js";
+        assert_eq!(paths, [Some("Bob"), Some(path), Some("Bob"), Some(path)]);
     }
 
     #[test]

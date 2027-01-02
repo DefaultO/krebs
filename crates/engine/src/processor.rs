@@ -1334,11 +1334,22 @@ fn save(scope: RoomScope, prev: &RoomSnapshot, old_room_info: &O, mut activate: 
     out.activate_next = activate;
     if activate && ctx.config.history {
         // saveRoomHistory: `JSON.stringify(objectsToHistory)`, an object keyed by `_id`
-        let map = O::new();
+        // Each new creep or drop gets a fresh id. Keep those keys out of the permanent atom table
+        let mut map = RoomObjects::with_capacity(objects_to_history.len());
         for o in objects_to_history {
-            map.set(Atom::intern(&to_js_string(&o.get(atom!("_id")))), V::Obj(o));
+            map.insert(to_js_string(&o.get(atom!("_id"))), o);
         }
-        out.history = Some(live::stringify(&V::Obj(map)).into());
+        let mut json = String::from("{");
+        for (i, (_, key, o)) in map.order().enumerate() {
+            if i != 0 {
+                json.push(',');
+            }
+            crate::doc::write_str(&mut json, key, false);
+            json.push(':');
+            live::write_json(&mut json, &V::Obj(o.clone()), false);
+        }
+        json.push('}');
+        out.history = Some(json.into());
     }
     let info_changed = !is_equal(&V::Obj(room_info.clone()), &V::Obj(old_room_info.clone()));
 
@@ -1587,8 +1598,8 @@ pub(crate) fn index_ops(room: RoomIdx, a: &[DocRef], b: &[DocRef], ids: &crate::
     }
 }
 
-/// §3.8 index upkeep for one replaced snapshot: objects (by a seq-ordered merge), presence, mover/terminal/power-creep
-/// room sets.
+/// §3.8 index upkeep for one replaced snapshot: objects (by a seq-ordered merge), presence, flags, mover/terminal/
+/// power-creep room sets.
 fn reindex(w: &mut World, room: RoomIdx, old: &RoomSnapshot) {
     let mut ops = Vec::new();
     index_ops(room, &old.objects, &w.rooms[room as usize].objects, &w.user_ids, &mut ops);
@@ -1623,9 +1634,13 @@ fn apply_index(w: &mut World, room: RoomIdx, old: &RoomSnapshot, ops: Vec<IndexO
     }
     for (u, p) in new.presence.iter() {
         if let Some(m) = presence.get_mut(*u as usize) {
-            Arc::make_mut(m).insert(room, p.clone());
+            // Avoid copying a shared map for a move. A private map needs only the insert lookup
+            if Arc::strong_count(m) == 1 || m.get(&room) != Some(p) {
+                Arc::make_mut(m).insert(room, p.clone());
+            }
         }
     }
+    w.index.update_flags(room, old, &new, &w.user_ids);
     let flag = |set: &mut std::collections::BTreeSet<RoomIdx>, on: bool| {
         if on {
             set.insert(room);
@@ -3348,6 +3363,28 @@ pub(crate) mod tests {
         assert_eq!(field(2, atom!("count")), Val::Str("41".into()), "$inc is `(doc.count || 0) + 1`");
     }
 
+    #[test]
+    fn moving_within_a_room_keeps_the_published_presence_map() {
+        let f = Fixture::new();
+        let mut w = test_world(&f, vec![snapshot(&[creep("c1", 10, 10, &["move"], "{}", 0, "")])]);
+        let init = f.run(&w.rooms[0], intents(&[]));
+        install(&mut w, vec![init]);
+        let view = w.view();
+        let old = &view.presence[U1 as usize];
+        assert_eq!(old[&0].vision, 1);
+
+        let moved = f.run(&w.rooms[0], intents(&[(U1, &[("c1", r#"{"move":{"direction":3}}"#)])]));
+        install(&mut w, vec![moved]);
+        assert_eq!(w.rooms[0].objects[0].obj.get(atom!("x")).and_then(Val::as_f64), Some(11.0));
+        assert!(Arc::ptr_eq(old, &w.index.presence[U1 as usize]));
+
+        w.set_room(0, view.rooms[0].clone());
+        assert!(Arc::ptr_eq(old, &w.index.presence[U1 as usize]));
+        w.set_room(0, Arc::new(snapshot(&[])));
+        assert!(!w.index.presence[U1 as usize].contains_key(&0));
+        assert_eq!(old[&0].vision, 1);
+    }
+
     /// P4: insert ids/seq, user ops, notifications, index upkeep.
     #[test]
     fn install_applies_results() {
@@ -3377,6 +3414,24 @@ pub(crate) mod tests {
         assert_eq!(n[0].get(atom!("message")).and_then(Val::as_str), Some("hello"));
         assert_eq!(n[0].get(atom!("count")).and_then(Val::as_f64), Some(1.0));
         assert_eq!(w.index.presence[U1 as usize].get(&0).map(|p| p.objects), Some(1), "the drop is ownerless; c1 counts");
+    }
+
+    /// `Game.flags` comes from the index, so it has to follow the flags a room was left with, on both ways through P4.
+    #[test]
+    fn install_indexes_flags() {
+        let f = Fixture::new();
+        for from_p3 in [true, false] {
+            let mut w = test_world(&f, vec![snapshot(&[creep("c1", 10, 10, &["move"], "{}", 0, "")])]);
+            let mut tick = |intent: &str| {
+                let prev = w.rooms[0].clone();
+                let r = f.run(&prev, intents(&[(U1, &[("room", intent)])]));
+                install(&mut w, vec![RoomResult { index: from_p3.then(|| (prev, Vec::new())), ..r }]);
+                (w.rooms[0].flags.len(), w.index.flag_rooms(U1).collect::<Vec<_>>(), w.index.flag_rooms(U2).count())
+            };
+            let create = r#"{"createFlag":[{"roomName":"W1N1","name":"a","color":1,"secondaryColor":1,"x":5,"y":5}]}"#;
+            assert_eq!(tick(create), (1, vec![0], 0));
+            assert_eq!(tick("{}"), (1, vec![0], 0));
+        }
     }
 
     /// P4 applies the index changes `process_room` worked out in P3 exactly as its own merge would: a changed owner,

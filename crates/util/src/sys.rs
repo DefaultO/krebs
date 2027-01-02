@@ -589,21 +589,36 @@ mod tests {
 
     #[test]
     fn clock_read_from_another_thread() {
+        use std::time::{Duration, Instant};
+
+        const WAIT: Duration = Duration::from_secs(5);
         let (tx, rx) = std::sync::mpsc::channel();
         let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             tx.send(ThreadClock::current()).unwrap();
+            go_rx.recv_timeout(WAIT).unwrap();
+            // A worker can receive less than 100 ms of CPU during a 300 ms wall interval
+            #[cfg(windows)]
+            let reference = imp::thread_times_ns;
+            #[cfg(not(windows))]
+            let reference = thread_cpu_ns;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let start = reference();
             spin_ms(300);
-            let own = thread_cpu_ns();
-            go_rx.recv().unwrap();
-            own
+            while reference().saturating_sub(start) < 150_000_000 && Instant::now() < deadline {
+                spin_ms(10);
+            }
+            done_tx.send(thread_cpu_ns()).unwrap();
+            go_rx.recv_timeout(WAIT).unwrap(); // Keep the thread alive for the second read
         });
-        let clock = rx.recv().unwrap();
+        let clock = rx.recv_timeout(WAIT).unwrap();
         let first = clock.cpu_ns();
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        go_tx.send(()).unwrap();
+        let own = done_rx.recv_timeout(WAIT).unwrap();
         let later = clock.cpu_ns();
         go_tx.send(()).unwrap();
-        let own = worker.join().unwrap();
+        worker.join().unwrap();
         assert!(later > first + 100_000_000, "worker clock did not advance: {first} -> {later}");
         assert!(later <= own + 50_000_000, "watcher {later} ns vs worker's own {own} ns");
         // Sleeping costs no CPU: idle main thread barely moved.

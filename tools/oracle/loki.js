@@ -157,7 +157,7 @@ async function main() {
   }
 }
 
-main().then(() => process.exit(0), (e) => {
+main().then(() => process.stdout.once('finish', () => process.exit(0)).end(), (e) => {
   console.error(e);
   process.exit(1);
 });

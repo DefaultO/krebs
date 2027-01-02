@@ -6,7 +6,7 @@
 //! world model replaces. Fixtures: crates/engine/tests/fixtures/loki (`node tools/oracle/loki.js`), which run the
 //! official `loadDb` + `upgradeDb` over the same files.
 //!
-//! Export writes a file the official server loads (Loki collections with `$loki`/`meta`, lazy binary indices,
+//! Export writes a file the official server loads (Loki collections with `$loki`/`meta`, binary indices,
 //! the env keys of ENV-*), plus an env key `chitin` with what only chitin needs to resume exactly (world seed,
 //! clock, id counter, sequence numbers as `$loki`). Import reads either; without `chitin` the file is an official
 //! DB: ids are marked imported, `$loki` order is creation order.
@@ -22,7 +22,7 @@ use crate::world::{
     ActiveSet, CodeState, EnvState, Inbox, MarketState, RoomIdx, RoomMeta, RoomSnapshot, RoomsMeta, TerrainStore, UserIdx, UserState, World,
     WorldView,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use util::json::Json;
 use util::jsstr::JsStr;
@@ -50,13 +50,26 @@ fn str_of<'a>(o: &'a Obj, k: &str) -> Option<&'a str> {
 
 impl Db {
     pub fn parse(text: &str) -> Result<Db, String> {
+        Self::parse_collections(text, false).map(|(db, _)| db)
+    }
+
+    fn parse_collections(text: &str, check_queues: bool) -> Result<(Db, Option<Vec<usize>>), String> {
         let root = Json::parse(text).map_err(|e| format!("db.json: {e}"))?;
         let colls = root.get("collections").and_then(Json::as_array).ok_or("db.json: no collections")?;
         let mut db = Db { env: None, version: None, colls: Vec::new() };
         for c in colls {
             let name = c.get("name").and_then(Json::as_str).ok_or("db.json: a collection without a name")?;
             let mut docs = Vec::new();
-            for d in c.get("data").and_then(Json::as_array).map_or(&[][..], |a| a.as_slice()) {
+            let data = c.get("data").and_then(Json::as_array);
+            if check_queues && matches!(name, "rooms.intents" | "users.intents") {
+                if db.colls.iter().any(|(n, _)| n == name) {
+                    return Err(format!("replay: duplicate {name} collection"));
+                }
+                if !data.is_some_and(|rows| rows.iter().all(|d| d.as_object().is_some())) {
+                    return Err(format!("replay: expected an array of documents in {name}"));
+                }
+            }
+            for d in data.map_or(&[][..], |a| a.as_slice()) {
                 let Val::Obj(mut o) = Val::from_trusted_json(d) else { continue };
                 let loki = o.remove(key("$loki")).and_then(|v| v.as_f64()).unwrap_or(0.0);
                 o.remove(key("meta"));
@@ -71,7 +84,9 @@ impl Db {
             }
             db.colls.push((name.to_string(), docs));
         }
-        Ok(db)
+        let pcs = colls.iter().find(|c| c.get("name").and_then(Json::as_str) == Some("users.power_creeps"));
+        let ranks = pcs.and_then(|c| power_creep_ranks(&db, &root, c));
+        Ok((db, ranks))
     }
 
     /// `db.getCollection(name)` (None when the file has no such collection).
@@ -82,6 +97,50 @@ impl Db {
     fn docs(&self, name: &str) -> &[(f64, Obj)] {
         self.colls.iter().find(|(n, _)| n == name).map_or(&[], |(_, d)| d)
     }
+}
+
+// ORDER-POWER-CREEPS: find({user}) reads the index, find() reads data. Ignore a broken index
+// as a whole so it can neither hide documents nor assign one document another's position
+fn power_creep_ranks(db: &Db, root: &Json, coll: &Json) -> Option<Vec<usize>> {
+    let docs = db.docs("users.power_creeps");
+    let index = coll.get("binaryIndices")?.get("user")?;
+    let adaptive = match coll.get("adaptiveBinaryIndices") {
+        Some(v) => v.as_bool()?,
+        None => false,
+    };
+    if index.get("name")?.as_str()? != "user" || coll.get("data")?.as_array()?.len() != docs.len() {
+        return None;
+    }
+    // upgradeDb v5 updates every row in data order. This dirties a lazy index or moves each row to the front
+    let migrate = db.env.is_some() && db.version.unwrap_or(0.0) < 5.0;
+    let dirty = index.get("dirty")?.as_bool()?;
+    if !adaptive && (migrate || dirty) {
+        return None;
+    }
+    // Loki rebuilds pre-1.5 indices before upgradeDb. Otherwise even a dirty adaptive index survives
+    if root.get("databaseVersion").and_then(Json::as_f64).is_some_and(|v| v < 1.5) {
+        return migrate.then(|| (0..docs.len()).rev().collect());
+    }
+    let values = index.get("values")?.as_array()?;
+    if values.len() != docs.len() {
+        return None;
+    }
+    let mut ranks = vec![usize::MAX; docs.len()];
+    let mut previous = None;
+    for (rank, value) in values.iter().enumerate() {
+        let n = value.as_f64()?;
+        let i = n as usize;
+        if i as f64 != n || i >= docs.len() || ranks[i] != usize::MAX {
+            return None;
+        }
+        let owner = docs[i].1.get(key("user"))?;
+        if owner.as_str().is_none() || crate::world::loki_cmp(previous, Some(owner)).is_gt() {
+            return None;
+        }
+        previous = Some(owner);
+        ranks[i] = if migrate { docs.len() - 1 - i } else { rank };
+    }
+    Some(ranks)
 }
 
 // ---- upgradeDb (db.js:32-254) ----
@@ -370,9 +429,131 @@ pub struct ImportReport {
 
 /// `db.json` (official or a chitin checkpoint) → a World at its `gameTime`. Runs `upgradeDb` first.
 pub fn import(text: &str, opts: &ImportOpts) -> Result<(World, ImportReport), String> {
-    let mut db = Db::parse(text)?;
+    let (mut db, ranks) = Db::parse_collections(text, false)?;
     upgrade(&mut db, opts.now_ms)?;
-    build(db, None, opts)
+    build(&db, None, opts, ranks.as_deref())
+}
+
+// Stored prices already use thousandths. Sanitizing them as new submissions scales them again
+fn valid_global_queue(name: &str, value: &Val) -> bool {
+    use crate::system::{intent_type, FieldType as Ty};
+    if !matches!(name, "cancelOrder" | "changeOrderPrice" | "createOrder" | "deal" | "extendOrder")
+        && !crate::processor::global_intents::power::INTENT_TYPES.contains(&name)
+    {
+        return false;
+    }
+    let (Some(fields), Val::Arr(items)) = (intent_type(name, &[]), value) else { return false };
+    items.iter().all(|item| {
+        let Some(obj) = item.as_obj() else { return false };
+        obj.iter().all(|(key, val)| {
+            let Some(&(_, ty)) = fields.iter().find(|(field, _)| *field == key.as_str()) else { return false };
+            match (ty, val) {
+                (Ty::String | Ty::UserString, Val::Str(_)) | (Ty::Boolean, Val::Bool(_)) => true,
+                (Ty::Number | Ty::Price, Val::Num(n)) => n.is_finite() && n.fract() == 0.0,
+                (Ty::Number | Ty::Price, Val::Null) => true,
+                _ => false,
+            }
+        })
+    })
+}
+
+/// Load a trusted offline fixture taken before runners submit their intents.
+/// Accept built-in market and power commands with stored field types.
+/// Treat queued `users.intents` as API submissions. Within each user they precede the runner in file order.
+/// The next global stage consumes them. Saving or exporting before that stage loses the queue.
+/// In active rooms accept one stored directional creep move or tower repair per object.
+/// The next runner save merges fresh commands over them. Saving or forking first drops queued commands.
+/// Use [`import`] for normal saves, where executing stale commands would be unsafe
+pub fn import_for_replay(text: &str, opts: &ImportOpts) -> Result<World, String> {
+    let (mut db, ranks) = Db::parse_collections(text, true)?;
+    upgrade(&mut db, opts.now_ms)?;
+    let (mut w, report) = build(&db, None, opts, ranks.as_deref())?;
+    if report.orphan_objects != 0 {
+        return Err(format!("replay: {} objects without a room", report.orphan_objects));
+    }
+    for (i, (_, doc)) in db.docs("rooms.intents").iter().enumerate() {
+        replay_room(&mut w, doc).map_err(|error| format!("rooms.intents[{i}]: {error}"))?;
+    }
+    for (i, (_, doc)) in db.docs("users.intents").iter().enumerate() {
+        let user = str_of(doc, "user").and_then(Id::new).and_then(|id| w.user_ids.get(&id)).copied()
+            .ok_or_else(|| format!("users.intents[{i}]: unknown user"))?;
+        let intents = doc.get(key("intents")).and_then(Val::as_obj)
+            .ok_or_else(|| format!("users.intents[{i}]: expected an intents object"))?;
+        for (name, value) in intents.iter() {
+            if !valid_global_queue(name.as_str(), value) {
+                return Err(format!("users.intents[{i}]: invalid stored command {}", name.as_str()));
+            }
+        }
+        let arrival = u32::try_from(i).map_err(|_| "too many users.intents")?;
+        w.global_intents.push(crate::world::GlobalIntentsDoc { user, from_api: true, arrival, intents: intents.clone() });
+    }
+    Ok(w)
+}
+
+fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
+    use crate::intents::{RoomIntents, UserRoomIntents};
+
+    if doc.iter().any(|(k, v)| match k.as_str() {
+        "room" | "users" => false,
+        "_id" => v.as_str().is_none_or(str::is_empty),
+        _ => true,
+    }) {
+        return Err("unsupported room fields");
+    }
+    let room = str_of(doc, "room").and_then(|name| w.meta.by_name(name)).ok_or("unknown room")?;
+    if !w.active.contains(room) || w.replay_rooms.contains_key(&room) {
+        return Err("inactive or duplicate room");
+    }
+    let entries = doc.get(key("users")).and_then(Val::as_obj).filter(|o| !o.is_empty()).ok_or("expected users")?;
+    let docs = &w.rooms[room as usize].objects;
+    let local_object = |raw: &str| {
+        let id = Id::new(raw).filter(|id| *id != Id::EMPTY)?;
+        let loc = w.index.objects.get(&id).filter(|loc| loc.room == room)?;
+        let i = docs.binary_search_by_key(&loc.seq, |d| d.seq).ok()?;
+        (docs[i].id() == id).then_some((docs[i].kind(), loc.owner))
+    };
+    let mut users = Vec::new();
+    for (uid, entry) in entries.iter() {
+        let user = Id::new(uid.as_str()).filter(|id| *id != Id::EMPTY)
+            .and_then(|id| w.user_ids.get(&id)).copied().ok_or("unknown user")?;
+        let stored = entry.as_obj().filter(|o| o.len() == 1).and_then(|o| o.get(key("objects")))
+            .and_then(Val::as_obj).filter(|o| !o.is_empty()).ok_or("expected only stored objects")?;
+        let mut objects = Vec::new();
+        for (id, value) in stored.iter() {
+            if id.as_str() == "room" {
+                return Err("expected an object id");
+            }
+            let (kind, _) = local_object(id.as_str()).filter(|(_, owner)| *owner == Some(user)).ok_or("unknown or unowned object")?;
+            let commands = value.as_obj().filter(|o| o.len() == 1).ok_or("expected one command")?;
+            match kind {
+                "creep" => {
+                    let movement = commands.get(key("move")).and_then(Val::as_obj).ok_or("expected a move")?;
+                    // A sanitized move(direction) stores the missing target as the string "undefined"
+                    if movement.len() != 2 || str_of(movement, "id") != Some("undefined")
+                        || !num_of(movement, "direction").is_some_and(|n| (1.0..=8.0).contains(&n) && n.fract() == 0.0)
+                    {
+                        return Err("expected a stored directional move");
+                    }
+                }
+                "tower" => {
+                    let repair = commands.get(key("repair")).and_then(Val::as_obj).ok_or("expected a repair")?;
+                    // Tower.repair sends only an id. The sanitized x and y become null over JSON
+                    if repair.len() != 3 || repair.get(key("x")) != Some(&Val::Null) || repair.get(key("y")) != Some(&Val::Null) {
+                        return Err("expected a stored tower repair");
+                    }
+                    let (target, _) = str_of(repair, "id").and_then(local_object).ok_or("missing repair target")?;
+                    if target.parse().ok().and_then(C::construction_cost).is_none() {
+                        return Err("expected a repairable structure");
+                    }
+                }
+                _ => return Err("expected a creep or tower"),
+            }
+            objects.push((id.as_str().into(), commands.clone()));
+        }
+        users.push(UserRoomIntents { user, objects, manual: Vec::new() });
+    }
+    w.replay_rooms.insert(room, RoomIntents { users });
+    Ok(())
 }
 
 fn num_of(o: &Obj, k: &str) -> Option<f64> {
@@ -380,11 +561,12 @@ fn num_of(o: &Obj, k: &str) -> Option<f64> {
 }
 
 /// An upgraded `db` → a World. `terrain`: one per `rooms` doc in order (the native store), else from `rooms.terrain`.
-pub(crate) fn build(db: Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts) -> Result<(World, ImportReport), String> {
-    let env = db.env.clone().unwrap_or_default();
-    let chitin = env.get(key("chitin")).and_then(Val::as_obj).cloned();
+pub(crate) fn build(db: &Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts, pc_ranks: Option<&[usize]>) -> Result<(World, ImportReport), String> {
+    let fields = db.env.as_ref().map(index_fields).unwrap_or_default();
+    let env = |k: &str| fields.get(k).copied();
+    let chitin = env("chitin").and_then(Val::as_obj);
     let resume = chitin.is_some();
-    let game_time = env.get(key("gameTime")).map_or(1.0, |v| parse_int(&crate::live::to_js_string(&crate::live::from_val(v))));
+    let game_time = env("gameTime").map_or(1.0, |v| parse_int(&crate::live::to_js_string(&crate::live::from_val(v))));
     let game_time = if game_time.is_finite() && game_time >= 0.0 { game_time as u64 } else { 1 };
     let mut report = ImportReport::default();
     let mut next_seq = 0u64;
@@ -407,10 +589,11 @@ pub(crate) fn build(db: Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts
             return Err(format!("users: duplicate _id {id}"));
         }
     }
+    let owner = |d: &Obj| str_of(d, "user").and_then(Id::new).and_then(|id| user_ids.get(&id).copied());
     let by_user = |coll: &str| -> HashMap<UserIdx, Vec<(f64, Obj)>> {
         let mut m: HashMap<UserIdx, Vec<(f64, Obj)>> = HashMap::new();
         for (loki, d) in db.docs(coll) {
-            if let Some(&u) = str_of(d, "user").and_then(Id::new).and_then(|id| user_ids.get(&id)) {
+            if let Some(u) = owner(d) {
                 m.entry(u).or_default().push((*loki, d.clone()));
             }
         }
@@ -418,10 +601,17 @@ pub(crate) fn build(db: Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts
     };
     let mut code = by_user("users.code");
     let mut console = by_user("users.console");
-    let mut pcs = by_user("users.power_creeps");
+    // Assign seq before grouping: creations from different users can interleave
+    let mut pcs = HashMap::<UserIdx, Vec<_>>::new();
+    for (i, (loki, d)) in db.docs("users.power_creeps").iter().enumerate() {
+        if let Some(u) = owner(d) {
+            let rank = pc_ranks.map_or(i, |r| r[i]);
+            pcs.entry(u).or_default().push((rank, Doc::new(seq_of(*loki), d.clone())));
+        }
+    }
     let mut notes = by_user("users.notifications");
     let mut messages = by_user("users.messages");
-    let env_str = |k: &str| env.get(key(k)).map(|v| crate::live::to_js_string(&crate::live::from_val(v)).to_string());
+    let env_str = |k: &str| env(k).map(|v| crate::live::to_js_string(&crate::live::from_val(v)).to_string());
 
     let mut users = Vec::with_capacity(users_docs.len());
     for (u, (seq, mut doc)) in users_docs.into_iter().enumerate() {
@@ -438,9 +628,11 @@ pub(crate) fn build(db: Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts
         let code_state = CodeState { active_world: active("activeWorld"), active_sim: active("activeSim"), branches, version: 1 };
         let mut queue: Vec<Arc<Obj>> = console.remove(&u).unwrap_or_default().into_iter().map(|(_, d)| Arc::new(d)).collect();
         queue.reverse(); // ORDER-CONSOLE-COMMANDS: newest first
-        let power_creeps: Vec<DocRef> = pcs.remove(&u).unwrap_or_default().into_iter().map(|(l, d)| Doc::new(seq_of(l), d)).collect();
+        let mut roster = pcs.remove(&u).unwrap_or_default();
+        roster.sort_by_key(|(rank, _)| *rank);
+        let power_creeps: Vec<DocRef> = roster.into_iter().map(|(_, d)| d).collect();
         let mut segments = BTreeMap::new();
-        if let Some(Val::Obj(h)) = env.get(key(&format!("memorySegments:{id}"))) {
+        if let Some(Val::Obj(h)) = env(&format!("memorySegments:{id}")) {
             for (k, v) in h.iter() {
                 if let (Ok(n), Some(text)) = (k.as_str().parse::<u8>(), v.as_str()) {
                     segments.insert(n, JsStr::from_str(text));
@@ -507,7 +699,7 @@ pub(crate) fn build(db: Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts
         }
     }
     report.pending_intents = db.docs("rooms.intents").len() + db.docs("users.intents").len();
-    let event_logs = env.get(key("roomEventLog:")).and_then(Val::as_obj).cloned().unwrap_or_default();
+    let event_logs = env("roomEventLog:").and_then(Val::as_obj).map(index_fields).unwrap_or_default();
 
     let mut snapshots = Vec::with_capacity(metas.len());
     let mut packed = Vec::with_capacity(metas.len());
@@ -519,7 +711,7 @@ pub(crate) fn build(db: Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts
         if str_of(info, "status") == Some("out of borders") {
             walled.push(i as RoomIdx);
         }
-        let event_log = event_logs.get(key(name)).and_then(Val::as_str).unwrap_or("");
+        let event_log = event_logs.get(name.as_ref()).copied().and_then(Val::as_str).unwrap_or("");
         let map_view = env_str(&format!("mapView:{name}")).unwrap_or_default();
         snapshots.push(Arc::new(RoomSnapshot::from_docs(
             Arc::new(info.clone()),
@@ -532,7 +724,7 @@ pub(crate) fn build(db: Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts
         )));
     }
 
-    let meta_val = |k: &str| chitin.as_ref().and_then(|c| c.get(key(k)).cloned());
+    let meta_val = |k: &str| chitin.and_then(|c| c.get(key(k)).cloned());
     let seed = meta_val("worldSeed").and_then(|v| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(opts.seed);
     let clock = match meta_val("clock") {
         Some(Val::Obj(c)) => VClock {
@@ -554,14 +746,13 @@ pub(crate) fn build(db: Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts
     let plain = |coll: &str| -> Arc<[Arc<Obj>]> { db.docs(coll).iter().map(|(_, d)| Arc::new(d.clone())).collect() };
     let market = MarketState::new(orders, plain("market.stats"), transactions, plain("users.money"), plain("users.resources"));
 
-    let mut w = World::new(seed, clock, Compat::new(profile), rooms_meta, terrain, snapshots, users);
-    w.time = game_time;
+    let mut w = World::new_at(game_time, seed, clock, Compat::new(profile), rooms_meta, terrain, snapshots, users);
     w.market = Arc::new(market);
-    let tick_rate = env.get(key("tickRate")).and_then(Val::as_f64).map_or(1000, |n| n as u32);
+    let tick_rate = env("tickRate").and_then(Val::as_f64).map_or(1000, |n| n as u32);
     let paused = env_str("mainLoopPaused").is_some_and(|p| p.trim().parse::<f64>().is_ok_and(|n| n != 0.0));
     w.env = Arc::new(EnvState { paused, tick_rate_ms: tick_rate, last_accessible_update: 0, status_dirty: true });
     let mut active = ActiveSet::default();
-    if let Some(Val::Arr(names)) = env.get(key("activeRooms")) {
+    if let Some(Val::Arr(names)) = env("activeRooms") {
         for n in names {
             if let Some(&r) = n.as_str().and_then(|n| index.get(n)) {
                 active.insert(r);
@@ -570,15 +761,14 @@ pub(crate) fn build(db: Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts
     }
     w.active = active;
     let mut ids = IdGen::new(seed, profile);
-    match meta_val("idCounter").and_then(|v| v.as_f64()) {
-        Some(c) => ids.set_counter(c as u64),
-        None => {
-            for (_, docs) in &db.colls {
-                for (_, d) in docs {
-                    if let Some(id) = str_of(d, "_id").and_then(Id::new) {
-                        ids.mark_imported(id);
-                    }
-                }
+    if let Some(c) = meta_val("idCounter").and_then(|v| v.as_f64()) {
+        ids.set_counter(c as u64);
+    }
+    // A checkpoint can contain imported ids that the generator has yet to reach
+    for (_, docs) in &db.colls {
+        for (_, d) in docs {
+            if let Some(id) = str_of(d, "_id").and_then(Id::new) {
+                ids.mark_imported(id);
             }
         }
     }
@@ -590,9 +780,18 @@ pub(crate) fn build(db: Db, terrain: Option<Vec<RoomTerrain>>, opts: &ImportOpts
     Ok((w, report))
 }
 
+/// Index the two large env objects once. Like Obj::get, use the first occurrence of a stored key
+fn index_fields(obj: &Obj) -> HashMap<&str, &Val> {
+    let mut fields = HashMap::with_capacity(obj.len());
+    for (k, v) in obj.iter() {
+        fields.entry(k.as_str()).or_insert(v);
+    }
+    fields
+}
+
 // ---- export ----
 
-/// The binary indices each collection has (STORE-INDEXES), saved dirty so Loki rebuilds them lazily.
+/// The binary indices each collection has (STORE-INDEXES). Console commands and power creeps retain query order
 pub(crate) const COLLECTIONS: &[(&str, &[&str])] = &[
     ("users", &["username"]),
     ("rooms", &[]),
@@ -614,7 +813,7 @@ pub(crate) const COLLECTIONS: &[(&str, &[&str])] = &[
 ];
 
 /// One Loki collection: docs are `(loki, doc JSON)` with ascending `loki`.
-fn write_collection(out: &mut String, name: &str, indices: &[&str], unique_id: bool, docs: &[(u64, &str)]) {
+fn write_collection(out: &mut String, name: &str, indices: &[&str], unique_id: bool, docs: &[(u64, &str)], user_index: Option<&[usize]>) {
     use std::fmt::Write;
     out.push_str("{\"name\":");
     out.push_str(&Json::Str(name.into()).stringify());
@@ -642,13 +841,19 @@ fn write_collection(out: &mut String, name: &str, indices: &[&str], unique_id: b
         if i > 0 {
             out.push(',');
         }
-        let _ = write!(out, "\"{ix}\":{{\"name\":\"{ix}\",\"dirty\":true,\"values\":[]}}");
+        if let ("user", Some(positions)) = (*ix, user_index) {
+            let values = Json::Arr(positions.iter().map(|&i| Json::Num(i as f64)).collect()).stringify();
+            let _ = write!(out, "\"user\":{{\"name\":\"user\",\"dirty\":false,\"values\":{values}}}");
+        } else {
+            let _ = write!(out, "\"{ix}\":{{\"name\":\"{ix}\",\"dirty\":true,\"values\":[]}}");
+        }
     }
+    let adaptive = user_index.is_some();
     let max = docs.iter().map(|d| d.0).max().unwrap_or(0);
     let _ = write!(
         out,
         "}},\"constraints\":null,\"uniqueNames\":[{}],\"transforms\":{{}},\"objType\":\"{name}\",\"dirty\":true,\"cachedIndex\":null,\
-\"cachedBinaryIndex\":null,\"cachedData\":null,\"adaptiveBinaryIndices\":false,\"transactional\":false,\"cloneObjects\":false,\
+\"cachedBinaryIndex\":null,\"cachedData\":null,\"adaptiveBinaryIndices\":{adaptive},\"transactional\":false,\"cloneObjects\":false,\
 \"cloneMethod\":\"parse-stringify\",\"asyncListeners\":false,\"disableChangesApi\":true,\"autoupdate\":false,\"ttl\":null,\
 \"maxId\":{max},\"DynamicViews\":[],\"events\":{{\"insert\":[null],\"update\":[null],\"pre-insert\":[],\"pre-update\":[],\"close\":[],\
 \"flushbuffer\":[],\"error\":[],\"delete\":[null],\"warning\":[null]}},\"changes\":[]}}",
@@ -716,13 +921,22 @@ fn env_head(v: &WorldView, derived: bool) -> Obj {
     env.set(key("tickRate"), Val::Num(v.env.tick_rate_ms as f64));
     env.set(key("activeRooms"), Val::Arr(p.active.iter().map(|&r| s(name(r))).collect()));
     let mut event_logs = Obj::new();
+    // Append new room keys in traversal order. Keep Obj::set for replacements and JS array indices
+    let mut seen = HashSet::new();
+    let mut add = |obj: &mut Obj, k: Atom, value: &Arc<str>| {
+        if k.array_index().is_none() && seen.insert(k) {
+            obj.0.push((k, Val::Str(value.clone())));
+        } else {
+            obj.set(k, Val::Str(value.clone()));
+        }
+    };
     for &r in &live {
         let snap = &v.rooms[r as usize];
         if !snap.map_view.is_empty() {
-            env.set(key(&format!("mapView:{}", name(r))), s(&snap.map_view));
+            add(&mut env, key(&format!("mapView:{}", name(r))), &snap.map_view);
         }
         if !snap.event_log.is_empty() {
-            event_logs.set(key(name(r)), s(&snap.event_log));
+            add(&mut event_logs, key(name(r)), &snap.event_log);
         }
     }
     env.set(key("roomEventLog:"), Val::Obj(event_logs));
@@ -829,9 +1043,14 @@ impl DocSrc<'_> {
     }
 }
 
+/// Power creeps in per-user query order, with creation sequence in `$loki`
+pub(crate) fn power_creep_docs(v: &WorldView) -> Vec<(u64, DocSrc<'_>)> {
+    v.users.iter().filter(|u| !is_removed_user(u)).flat_map(|u| u.power_creeps.iter()).map(|d| (d.seq + 1, DocSrc::Doc(d))).collect()
+}
+
 /// One collection's docs as `(loki, doc)` in creation order, as Loki would hold them (None: not a collection).
 pub fn docs<'a>(v: &'a WorldView, coll: &str) -> Option<Vec<(u64, DocSrc<'a>)>> {
-    let live = live_rooms(v);
+    let live = || live_rooms(v);
     let name = |r: RoomIdx| &*v.meta.rooms[r as usize].name;
     let users = || v.users.iter().filter(|u| !is_removed_user(u));
     let numbered = |docs: Vec<&'a Obj>| docs.into_iter().enumerate().map(|(i, d)| (i as u64 + 1, DocSrc::Obj(d))).collect::<Vec<_>>();
@@ -847,13 +1066,13 @@ pub fn docs<'a>(v: &'a WorldView, coll: &str) -> Option<Vec<(u64, DocSrc<'a>)>> 
                 (u.seq + 1, DocSrc::Own(d))
             })
             .collect(),
-        "rooms" => live.iter().enumerate().map(|(i, &r)| (i as u64 + 1, DocSrc::Obj(&v.rooms[r as usize].info))).collect(),
+        "rooms" => live().iter().enumerate().map(|(i, &r)| (i as u64 + 1, DocSrc::Obj(&v.rooms[r as usize].info))).collect(),
         "rooms.objects" => {
-            let mut objs: Vec<&DocRef> = live.iter().flat_map(|&r| v.rooms[r as usize].objects.iter()).collect();
+            let mut objs: Vec<&DocRef> = live().iter().flat_map(|&r| v.rooms[r as usize].objects.iter()).collect();
             objs.sort_by_key(|d| d.seq);
             seq_docs(objs)
         }
-        "rooms.terrain" => live
+        "rooms.terrain" => live()
             .iter()
             .enumerate()
             .map(|(i, &r)| {
@@ -864,7 +1083,7 @@ pub fn docs<'a>(v: &'a WorldView, coll: &str) -> Option<Vec<(u64, DocSrc<'a>)>> 
                 (i as u64 + 1, DocSrc::Own(d))
             })
             .collect(),
-        "rooms.flags" => numbered(live.iter().flat_map(|&r| v.rooms[r as usize].flags.iter().map(|f| &**f)).collect()),
+        "rooms.flags" => numbered(live().iter().flat_map(|&r| v.rooms[r as usize].flags.iter().map(|f| &**f)).collect()),
         "users.code" => numbered(users().flat_map(|u| u.code.branches.iter().map(|b| &**b)).collect()),
         "users.console" => numbered(users().flat_map(|u| u.console_queue.iter().rev().map(|c| &**c)).collect()),
         "users.messages" => numbered(users().flat_map(|u| u.inbox.messages.iter().map(|m| &**m)).collect()),
@@ -872,9 +1091,9 @@ pub fn docs<'a>(v: &'a WorldView, coll: &str) -> Option<Vec<(u64, DocSrc<'a>)>> 
         "users.money" => numbered(v.market.money.iter().map(|m| &**m).collect()),
         "users.resources" => numbered(v.market.resources.iter().map(|m| &**m).collect()),
         "users.power_creeps" => {
-            let mut pcs: Vec<&DocRef> = users().flat_map(|u| u.power_creeps.iter()).collect();
-            pcs.sort_by_key(|d| d.seq);
-            seq_docs(pcs)
+            let mut pcs = power_creep_docs(v);
+            pcs.sort_by_key(|d| d.0);
+            pcs
         }
         "market.orders" => seq_docs(v.market.orders.iter().collect()),
         "market.stats" => numbered(v.market.stats.iter().map(|m| &**m).collect()),
@@ -891,17 +1110,40 @@ pub fn collection(v: &WorldView, coll: &str) -> Option<Vec<(u64, String)>> {
     Some(docs(v, coll)?.into_iter().map(|(l, d)| (l, d.json())).collect())
 }
 
+// A Loki binary index holds zero-based data positions. Break owner ties by the original query rank
+fn user_index(v: &WorldView, coll: &str) -> Option<Vec<usize>> {
+    let docs = match coll {
+        "users.power_creeps" => power_creep_docs(v),
+        "users.console" => {
+            let mut commands = docs(v, coll)?;
+            commands.reverse();
+            commands
+        }
+        _ => return None,
+    };
+    let mut data: Vec<_> = (0..docs.len()).collect();
+    data.sort_by_key(|&i| docs[i].0);
+    let owner = |i: usize| docs[i].1.obj().get(key("user"));
+    let mut index: Vec<_> = (0..docs.len()).collect();
+    index.sort_by(|&a, &b| {
+        let (i, j) = (data[a], data[b]);
+        crate::world::loki_cmp(owner(i), owner(j)).then(i.cmp(&j))
+    });
+    Some(index)
+}
+
 /// A world view as a `db.json` the official server loads (and `import` resumes exactly).
 pub fn export(v: &WorldView, profile: Profile) -> String {
     let env_doc = format!("{{\"data\":{},\"databaseVersion\":9}}", env_data(v, profile));
     let mut out = String::from("{\"filename\":\"db.json\",\"collections\":[");
-    write_collection(&mut out, "env", &[], false, &[(1, &env_doc)]);
+    write_collection(&mut out, "env", &[], false, &[(1, &env_doc)], None);
     for &(coll, indices) in COLLECTIONS {
         let docs = collection(v, coll).unwrap_or_default();
         let mut docs: Vec<(u64, &str)> = docs.iter().map(|(l, d)| (*l, d.as_str())).collect();
         docs.sort_by_key(|d| d.0);
         out.push(',');
-        write_collection(&mut out, coll, indices, true, &docs);
+        let user_index = user_index(v, coll);
+        write_collection(&mut out, coll, indices, true, &docs, user_index.as_deref());
     }
     out.push_str(
         "],\"databaseVersion\":1.5,\"engineVersion\":1.5,\"autosave\":true,\"autosaveInterval\":10000,\"autosaveHandle\":null,\
@@ -915,6 +1157,33 @@ pub fn export(v: &WorldView, profile: Profile) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_room_keys_keep_their_order_and_values() {
+        // The engine also accepts 10001 as a room name. In an event log it sorts as a JS array index
+        let text = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{
+                "mapView:E0S0":"east","mapView:W1N1":42,"mapView:W0N0":"",
+                "roomEventLog:":{"E0S0":"[2]","W0N0":false,"W1N1":"[1]","10001":"[3]"}
+            }}]},
+            {"name":"rooms","data":[{"_id":"W1N1"},{"_id":"W0N0"},{"_id":"E0S0"},{"_id":"10001"}]},
+            {"name":"rooms.terrain","data":[
+                {"room":"W1N1","terrain":"PLAIN"},{"room":"W0N0","terrain":"PLAIN"},
+                {"room":"E0S0","terrain":"PLAIN"},{"room":"10001","terrain":"PLAIN"}
+            ]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let opts = ImportOpts { seed: 1, profile: Profile::Private, now_ms: 1, nominal_tick_ms: 1000 };
+        let (w, _) = import(&text, &opts).unwrap();
+        let expected = r#"{"gameTime":1,"mainLoopPaused":"0","tickRate":1000,"activeRooms":[],"mapView:W1N1":"42","mapView:E0S0":"east","roomEventLog:":{"10001":"[3]","W1N1":"[1]","E0S0":"[2]"}}"#;
+        assert_eq!(obj_json(&env_head(&w.view(), false)), expected);
+    }
+
+    #[test]
+    fn duplicate_native_env_keys_keep_the_first_value() {
+        let k = key("mapView:W1N1");
+        let env = Obj(vec![(k, s("first")), (k, s("second"))]);
+        assert_eq!(index_fields(&env).get(k.as_str()).copied(), env.get(k));
+    }
 
     #[test]
     fn regexes() {

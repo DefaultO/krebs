@@ -20,17 +20,17 @@ fi
 KREBS_V8_FEATURES="${KREBS_V8_FEATURES-}"
 
 # 3 pins what it fetches, as tools/v8-download.bat pins the library for Windows: the build stops if the archive is not
-# the one with this sha256. These are the digests GitHub lists for the archives of denoland/rusty_v8 v152.2.0, the
+# the one with this sha256. These are the digests GitHub lists for the archives of denoland/rusty_v8 v158.1.0, the
 # version in vendor/v8, and they change with it. A toolchain for another target, or a debug V8, fetches another file
 # and gets no pin.
 if [ -z "${RUSTY_V8_ARCHIVE:-}" ] && [ -z "${RUSTY_V8_ARCHIVE_SHA256:-}" ] && [ -z "${V8_FORCE_DEBUG:-}" ]; then
     _krebs_host="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)"
     _krebs_pin=""
     case "$_krebs_host" in
-        x86_64-unknown-linux-gnu) _krebs_pin=b6683e9afcb77fbd8cb2c3acf45d34d52029ab216b332522c95179c12f0fed3c ;;
-        aarch64-unknown-linux-gnu) _krebs_pin=c40196bbf182532e583f65b7daf0196fdbb3354e6fac59b31d0539c20f931f3d ;;
-        aarch64-apple-darwin) _krebs_pin=a4a5484444ad4b5f10dc7bed141236dd9dbeabf2006d14520f19b935d4db4227 ;;
-        x86_64-apple-darwin) _krebs_pin=04cbc1c36c4cd5459c54049775d92889337c69d936fb0b011f9b26f1d454610d ;;
+        x86_64-unknown-linux-gnu) _krebs_pin=c5182b69b5530da17d086a99deb595509af439cc26cc3612713087ebd75b7894 ;;
+        aarch64-unknown-linux-gnu) _krebs_pin=cba08428385cbcd7f62e0ebd47646a65656372d6e762356f7212cb0d5dfafbe7 ;;
+        aarch64-apple-darwin) _krebs_pin=f122dc10a7007ed2f7473c3f99abef18d728f78b12bbc110ebf3254bd5d21985 ;;
+        x86_64-apple-darwin) _krebs_pin=7df8397d1e516232b0d773368c346f9d1e242bc6819a1304391d3e565708e603 ;;
     esac
     if [ -n "$_krebs_pin" ]; then
         export RUSTY_V8_ARCHIVE_SHA256="$_krebs_pin"

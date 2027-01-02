@@ -29,8 +29,8 @@ const USAGE: &str = "usage:
   krebs serve [--host H] [--port P] [--tick-rate MS]                      run the server
   krebs user add <name> --password P --email E [--server HOST:PORT]       register on a running server
   krebs import <db.json> [--force] | krebs export <db.json>               official Loki db.json in or out
-  krebs bench [--bots N] [--world WxH] [--ticks T] [--bot main.js|dir] [--max-memory-mb M] [--scenario F [--tile N] | --load D] [--save D] [--console] [--p3-repeat N]
-                                                                          N bots on a generated world, timed
+  krebs bench [--bots N] [--world WxH] [--ticks T] [--max-memory-mb M] [--bot main.js|dir | --scenario F [--tile N] | --load D] [--save D] [--console] [--p3-repeat N]
+                                                                          time generated bots, a scenario or a checkpoint
 common flags: --config <krebs.json> --data <dir> --mods history,…";
 
 /// Not for people: `start::tell_in_a_new_window` runs this program with it, and the text to show.
@@ -91,6 +91,9 @@ fn new_world(cfg: &Config, force: bool) {
     if path.exists() && !force {
         fail(&format!("{} exists (use --force to replace it)", path.display()));
     }
+    if !force && engine::persist::exists(&cfg.data) {
+        fail(&format!("{} holds a world (use --force to replace it)", cfg.data.display()));
+    }
     let (sx, sy) = cfg.world.sectors;
     let spec = new_spec(cfg);
     let pool = util::pool::Pool::new(logical_cores());
@@ -134,9 +137,8 @@ fn generate(cfg: &Config, spec: &Json, pool: &util::pool::Pool) -> World {
         open: spec.get("open").and_then(Json::as_bool).unwrap_or(true),
         portals: None,
     };
-    let mut w = mapgen::generate_world(&ws, pool, &EngineHooks::default());
+    let mut w = mapgen::generate_world_with_compat(&ws, pool, &EngineHooks::default(), world_compat(cfg, spec));
     engine::coll::add_default_users(&mut w);
-    w.compat = Arc::new(world_compat(cfg, spec));
     w.config = Arc::new(copy_engine(&cfg.engine));
     w.clock = engine::policy::VClock {
         base_ms: spec.get("createdMs").and_then(Json::as_f64).unwrap_or(0.0) as i64,
@@ -361,8 +363,7 @@ fn import(cfg: &Config, file: &str, force: bool) {
     if engine::persist::exists(&cfg.data) && !force {
         fail(&format!("{} holds a world (use --force to replace it)", cfg.data.display()));
     }
-    // a legacy checkpoint would be migrated over the import at the next start
-    let _ = std::fs::remove_file(engine::persist::legacy_path(&cfg.data));
+    // Keep db.json even when it is the input. persist::load prefers the new world.bin
     let text = std::fs::read_to_string(file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
     let (w, report) = engine::loki::import(&text, &import_opts(cfg, &Json::Obj(Vec::new()))).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
     report_import(&report);
@@ -437,6 +438,33 @@ mod tests {
         assert_eq!(world_compat(&cfg, &spec).profile, engine::policy::Profile::Mmo);
         assert!(world_compat(&cfg, &spec).fix("ID-LENGTH"));
         assert_eq!(world_compat(&cfg, &Json::Obj(Vec::new())).profile, cfg.compat.profile);
+    }
+
+    #[test]
+    fn generated_ids_match_the_profile_before_and_after_reload() {
+        use engine::policy::Profile;
+
+        let server = Config::load(&Args::parse(&["serve".into(), "--profile".into(), "private".into()])).unwrap();
+        let pool = util::pool::Pool::new(1);
+        for (profile, width) in [(Profile::Private, 15), (Profile::Mmo, 24)] {
+            let args = ["new", "--world", "1x1", "--seed", "7", "--profile", profile.name()];
+            let cfg = Config::load(&Args::parse(&args.map(String::from))).unwrap();
+            let mut w = generate(&server, &new_spec(&cfg), &pool);
+            assert_eq!(w.compat.profile, profile);
+            assert!(!w.index.objects.is_empty());
+            assert!(w.index.objects.keys().all(|id| id.as_str().len() == width), "{profile:?}");
+
+            let dir = std::env::temp_dir().join(format!("krebs-ids-{}-{}", profile.name(), std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            engine::persist::save(&dir, &w.view(), w.compat.profile).unwrap();
+            let (mut loaded, _) = engine::persist::load(&dir, &import_opts(&server, &new_spec(&server))).unwrap().unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+            assert_eq!(loaded.compat.profile, profile);
+            assert!(w.index.objects.keys().all(|id| loaded.index.objects.contains_key(id)));
+            let next = w.ids.next();
+            assert_eq!(next.as_str().len(), width);
+            assert_eq!(loaded.ids.next(), next);
+        }
     }
 
     /// `new` writes a checkpoint, so `serve` always loads one: `engine.*` must survive that branch, and a world with

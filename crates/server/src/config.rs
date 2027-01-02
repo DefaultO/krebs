@@ -205,6 +205,7 @@ impl Config {
 	let port_flag = |k: &str, v: &str| v.parse::<u16>().map_err(|_| format!("--{k}: not a port from 0 to 65535: {v:?}"));
         for (k, v) in &args.flags {
             match k.as_str() {
+                "force" if v != "true" => return Err("use --force without a value to replace a world".into()),
                 "config" | "profile" | "force" | "friends" | "password-stdin" | "announce-port" | "password" | "email" | "server" | "bots" | "ticks" | "warmup" | "report-every" | "save-every" | "bot" | "max-memory-mb" | "scenario" | "tile" | "load" | "save" | "console" | "p3-repeat" => {}
                 "data" => c.data = PathBuf::from(v),
                 "mods" => c.mods = v.split(',').map(str::trim).filter(|m| !m.is_empty()).map(str::to_string).collect(),
@@ -222,6 +223,9 @@ impl Config {
                 "meter" => c.runner.meter = v.clone(),
                 _ => return Err(format!("unknown flag --{k}")),
             }
+        }
+        if args.words == ["bench"] && ["bot", "scenario", "load"].iter().filter(|k| args.flag(k).is_some()).count() > 1 {
+            return Err("bench accepts at most one of --bot, --scenario and --load. Scenarios and checkpoints supply their own bot code".into());
         }
         if c.runner.threads == 0 {
             c.runner.threads = util::sys::physical_cores();
@@ -262,6 +266,18 @@ mod tests {
 
     fn args(s: &str) -> Args {
         Args::parse(&s.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn bench_rejects_competing_bot_sources() {
+        for flags in ["--load save --bot main.js", "--bot=bot --scenario test.json", "--scenario test.json --load=save"] {
+            let result = Config::load(&args(&format!("bench {flags}")));
+            let Err(message) = result else { panic!("accepted {flags}") };
+            assert!(message.contains("--bot") && message.contains("--scenario") && message.contains("--load"), "{message}");
+        }
+        for flags in ["", "--bot main.js --save save", "--scenario test.json --tile 2", "--load save --warmup 0"] {
+            Config::load(&args(&format!("bench {flags}"))).unwrap();
+        }
     }
 
     #[test]

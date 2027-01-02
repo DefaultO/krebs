@@ -20,9 +20,9 @@
 //                           adapters over the natives, runs runtime.js's _init, deletes every bootstrap global
 //                           (user-vm.js:42-56; only `global` survives) and returns the __tick function.
 //   out = tick(meta, blobs, eventLogs, memory, segments, foreignSegment, modules, plans)
-//     meta            per-user JSON string (§6.6 FROZEN shape; cpu/cpuBucket null = Infinity). `codeVersion` becomes
-//                     vanilla's userCodeTimestamp, which bots read as module.timestamp / require.timestamp: it
-//                     must be the active branch's `timestamp` (data.js:197, `|| 0`), not CodeState.version.
+//     meta            per-user JSON string (section 6.6 FROZEN shape, cpu/cpuBucket null = Infinity). The active branch's
+//                     codeTimestamp supplies module.timestamp and require.timestamp (data.js:204).
+//                     Older inputs, including the API oracle, put that timestamp in codeVersion
 //     blobs           array parallel to meta.rooms: true for a room, whose blob JSON string natives.blob(i) returns
 //                     (the host puts it together only when asked: a room the VM holds needs its plan alone), a
 //                     blob JSON string itself, or null/undefined (not a room)
@@ -31,9 +31,8 @@
 //                     last run that returned). After a run whose Memory the host did not commit (total error,
 //                     clone failure, Memory over 2 MiB) the host passes the stored string again.
 //     segments        {id: string} of the active segments ({} or undefined when none)
-//     foreignSegment  {username, id, data} or undefined. The `data` key is always present; its value is undefined
-//                     for a public segment that was never written (vanilla's env.hget answer, which the storage
-//                     RPC drops; fixtures omit it).
+//     foreignSegment  {username, id, data} for a stored public segment. For an unwritten public segment,
+//                     meta.segments.foreign holds the username and id and the driver sets data to undefined
 //     modules         {name: string | Uint8Array} when the code version changed (always on a new VM), else
 //                     undefined (the VM keeps the last set)
 //     plans           doc reuse (J11, runtime doc_reuse.rs): JSON [generation, [blob index, rooms doc, ops, changed
@@ -105,6 +104,7 @@
     }
 
     G._init = function (_natives) {
+        var stringValue = Function.call.bind(String.prototype.valueOf);
         natives = _natives;
         natives.globalRequire = globalRequire;
         webpackAmd = true;
@@ -188,6 +188,13 @@
             return [e[0], keys, keys.map(function (k) { return ownDesc(e[0], k); })];
         });
         var heldRooms = null, heldGen = -1;
+        var objectPrototype = Object.prototype, setPrototype = Object.setPrototypeOf;
+
+        function finishInputMap(map) {
+            // The driver's ordinary maps do not carry an own __proto__ key through ExternalCopy
+            delete map.__proto__;
+            setPrototype(map, objectPrototype);
+        }
 
         function same(d, was) {
             return d !== undefined && d.value === was.value && d.get === was.get && d.set === was.set &&
@@ -254,7 +261,14 @@
                 docsOn = false;
                 heldRooms = null;
             }
-            if (!docsOn && plans !== undefined) natives.docsOff();
+            if (!docsOn) {
+                if (plans !== undefined) natives.docsOff();
+                // ExternalCopy creates own data properties even if a previous tick installed prototype setters
+                roomObjects = {__proto__: null};
+                userObjects = {__proto__: null};
+                rooms = {__proto__: null};
+                roomEventLog = {__proto__: null};
+            }
             if (setupList) {
                 objectList = docsOn ? [] : null;
                 listedRooms = {__proto__: null};
@@ -334,11 +348,17 @@
             }
             for (i = 0; i < roomDocs.length; i++) rooms[roomDocs[i][1]._id] = roomDocs[i][1];
 
+            if (!docsOn) {
+                finishInputMap(roomObjects);
+                finishInputMap(userObjects);
+                finishInputMap(rooms);
+                finishInputMap(roomEventLog);
+            }
             var data = {
                 userObjects: userObjects,
                 user: meta.user,
                 userCode: codeModules,
-                userCodeTimestamp: meta.codeVersion,
+                userCodeTimestamp: meta.codeTimestamp === undefined ? meta.codeVersion : meta.codeTimestamp,
                 userMemory: {data: vmMemory || "", userId: me},
                 consoleCommands: meta.consoleCommands,
                 time: meta.time,
@@ -358,7 +378,20 @@
                 objectList = listedRooms = null;
             }
             if (segments) data.memorySegments = segments;
-            if (foreignSegment) data.foreignMemorySegment = foreignSegment;
+            if (!foreignSegment && meta.segments && meta.segments.foreign) {
+                // Public but never written: the driver still exposes an enumerable data key
+                var published = meta.segments.foreign;
+                foreignSegment = {username: published.username, id: published.id, data: undefined};
+            }
+            if (foreignSegment) {
+                // Only the original request distinguishes an omitted username from the string and JSON defaults
+                var foreignName = ownDesc(foreignSegment, 'username');
+                if (foreignName && (foreignName.value === '' || foreignName.value === null)) {
+                    var request = ownDesc(meta.user, 'activeForeignSegment');
+                    if (request && request.value && !ownDesc(request.value, 'username')) foreignSegment.username = undefined;
+                }
+                data.foreignMemorySegment = foreignSegment;
+            }
 
             natives.mark(0);
             var run = start(data);
@@ -374,6 +407,9 @@
             var out = run.applySync();
             natives.mark(3);
             var saved = out.memory.data;
+            // RawMemory.set accepts boxed strings. ExternalCopy drops their own methods and the storage
+            // RPC saves the primitive. Keep the box visible to RawMemory.get until the run ends
+            if (saved !== null && typeof saved === 'object') saved = stringValue(saved);
             if (typeof saved !== 'string') {
                 // a truthy RawMemory._parsed that JSON.stringify turns into undefined (toJSON returning nothing, a
                 // function): vanilla's run returns, then make.js:254-263 reads `runResult.memory.data.length` and

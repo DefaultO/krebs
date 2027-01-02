@@ -618,7 +618,7 @@ pub(crate) fn room_snapshot(prev: &engine::world::RoomSnapshot, objects: Vec<eng
     engine::world::RoomSnapshot::new(draft, time)
 }
 
-/// Installs new docs/flags/`rooms` doc for room `r` and updates `index.objects` / `index.presence` for it.
+/// Installs new docs/flags/`rooms` doc for room `r` and updates the index for it.
 pub(crate) fn install_room(w: &mut World, r: RoomIdx, objects: Vec<engine::doc::DocRef>, flags: Option<Arc<[Arc<Obj>]>>, info: Option<Arc<Obj>>) {
     let prev = w.rooms[r as usize].clone();
     let flags = flags.unwrap_or_else(|| prev.flags.clone());
@@ -626,32 +626,7 @@ pub(crate) fn install_room(w: &mut World, r: RoomIdx, objects: Vec<engine::doc::
     if let Some(info) = info {
         snap.info = info;
     }
-    for d in prev.objects.iter() {
-        w.index.objects.remove(&d.id());
-    }
-    for d in snap.objects.iter() {
-        let owner = str_field(&d.obj, "user").and_then(Id::new).and_then(|i| w.user_ids.get(&i).copied());
-        w.index.objects.insert(d.id(), engine::world::ObjLoc { room: r, seq: d.seq, owner });
-    }
-    for (u, _) in prev.presence.iter() {
-        if let Some(m) = w.index.presence.get_mut(*u as usize) {
-            Arc::make_mut(m).remove(&r);
-        }
-    }
-    for (u, p) in snap.presence.iter() {
-        if let Some(m) = w.index.presence.get_mut(*u as usize) {
-            Arc::make_mut(m).insert(r, p.clone());
-        }
-    }
-    // the room-set indexes P5 scans (§3.8): kept equal to the snapshot flags
-    for (set, on) in [(&mut w.index.movers, snap.has_movers), (&mut w.index.terminal_sends, snap.has_terminal_send), (&mut w.index.power_creep_rooms, snap.has_power_creeps)] {
-        if on {
-            set.insert(r);
-        } else {
-            set.remove(&r);
-        }
-    }
-    w.rooms[r as usize] = Arc::new(snap);
+    w.set_room(r, Arc::new(snap));
 }
 
 /// `utils.activateRoom(room)`: processed this tick (ACT-SOURCES, P0 row).
@@ -989,6 +964,24 @@ mod tests {
         install_room(&mut w, 0, objs, None, None);
         assert!(!w.index.power_creep_rooms.contains(&0) && !w.index.movers.contains(&0));
         assert!(!w.index.objects.contains_key(&Id::new("pcx").unwrap()));
+    }
+
+    /// `Game.flags` comes from `index.flag_rooms`, so flags set in the client have to reach it.
+    #[test]
+    fn install_room_keeps_the_flag_index() {
+        let mut w = fake::world();
+        let alice = w.user_ids[&Id::new("a11ce0000000001").unwrap()];
+        let rooms = |w: &World| w.index.flag_rooms(alice).collect::<Vec<_>>();
+        let objs = w.rooms[0].objects.to_vec();
+        let flag = Arc::new(fake::obj(r#"{"_id":"f1","user":"a11ce0000000001","room":"W1N1","data":"A~1~1~5~5"}"#));
+        let before = rooms(&w);
+        assert!(!before.contains(&0));
+        install_room(&mut w, 0, objs.clone(), Some([flag].into()), None);
+        assert!(rooms(&w).contains(&0));
+        install_room(&mut w, 0, objs.clone(), None, None);
+        assert!(rooms(&w).contains(&0), "flags left as they were");
+        install_room(&mut w, 0, objs, Some([].into()), None);
+        assert_eq!(rooms(&w), before);
     }
 
     #[test]

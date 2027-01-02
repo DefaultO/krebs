@@ -38,6 +38,10 @@ impl IdGen {
 
     /// An id loaded from imported data: `next` never produces it.
     pub fn mark_imported(&mut self, id: Id) {
+        // Short ids such as the built-in users cannot collide and need no lookup table
+        if id.as_str().len() != self.len as usize {
+            return;
+        }
         self.imported.get_or_insert_with(HashSet::new).insert(id);
     }
 

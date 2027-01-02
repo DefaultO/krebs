@@ -43,6 +43,30 @@ fn bench(dir: &Path, on: bool, ticks: u32, world: &[&str]) -> Vec<String> {
     text.lines().filter_map(|l| l.split_once("] probe ").map(|(_, rest)| rest.to_string())).collect()
 }
 
+#[test]
+fn bench_console_prints_visible_command_results_once() {
+    let db = r#"{"collections":[
+        {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":1000}}]},
+        {"name":"rooms","data":[{"_id":"W1N1","status":"normal"}]},
+        {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+        {"name":"rooms.objects","data":[
+            {"_id":"c1","room":"W1N1","type":"controller","x":20,"y":20,"user":"u1","level":1,"downgradeTime":20000}]},
+        {"name":"users","data":[{"_id":"u1","username":"Alice","active":1,"cpu":100,"cpuAvailable":10000}]},
+        {"name":"users.code","data":[{"user":"u1","branch":"live","activeWorld":true,"modules":{
+            "main":"module.exports.loop=()=>{console.log('probe loop', Game.time, Memory.note); Memory.note='loop';}"}}]},
+        {"name":"users.console","adaptiveBinaryIndices":true,"binaryIndices":{"user":{"name":"user","dirty":false,"values":[2,1,0]}},"data":[
+            {"_id":"old","user":"u1","expression":"console.log('probe logged'); 'probe old '+Memory.note"},
+            {"_id":"edit","user":"u1","hidden":true,"expression":"Memory.note='hidden'; 'probe hidden'"},
+            {"_id":"new","user":"u1","expression":"'probe new '+Memory.note"}]}
+    ]}"#;
+    for on in [false, true] {
+        let dir = Dir::new(&format!("console-results-{on}"));
+        std::fs::write(dir.0.join("db.json"), db.replace("PLAIN", &"0".repeat(2500))).unwrap();
+        let lines = bench(&dir.0, on, 2, &["--load", "."]);
+        assert_eq!(lines, ["loop 1000 undefined", "logged", "new loop", "old hidden", "loop 1001 hidden"]);
+    }
+}
+
 /// `bench` over `ticks` ticks of one bot on a small generated world.
 fn probes(name: &str, bot: &str, ticks: u32, on: bool) -> Vec<String> {
     let dir = Dir::new(&format!("{name}-{on}"));
@@ -56,6 +80,34 @@ fn probes_both(name: &str, bot: &str, ticks: u32) -> Vec<String> {
     let (off, on) = (probes(name, bot, ticks, false), probes(name, bot, ticks, true));
     assert_eq!(off, on);
     off
+}
+
+#[test]
+fn module_and_require_use_the_active_branch_timestamp() {
+    let dir = Dir::new("code-timestamp");
+    // Both users start at code version 1. Check the module cache on the second tick too
+    let db = r#"{"collections":[
+        {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":1000}}]},
+        {"name":"rooms","data":[{"_id":"W1N1","status":"normal"},{"_id":"W2N1","status":"normal"}]},
+        {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"},{"room":"W2N1","terrain":"PLAIN"}]},
+        {"name":"rooms.objects","data":[
+            {"_id":"c1","room":"W1N1","type":"controller","x":20,"y":20,"user":"u1","level":1,"downgradeTime":20000},
+            {"_id":"c2","room":"W2N1","type":"controller","x":20,"y":20,"user":"u2","level":1,"downgradeTime":20000}]},
+        {"name":"users","data":[
+            {"_id":"u1","username":"Alice","active":1,"cpu":100,"cpuAvailable":10000},
+            {"_id":"u2","username":"Bob","active":1,"cpu":100,"cpuAvailable":10000}]},
+        {"name":"users.code","data":[
+            {"user":"u1","branch":"other","activeSim":true,"timestamp":99,"modules":{"main":""}},
+            {"user":"u1","branch":"live","activeWorld":true,"timestamp":0,"modules":{"main":"BOT"}},
+            {"user":"u2","branch":"live","activeWorld":true,"timestamp":1700000000123,"modules":{"main":"BOT"}}]}
+    ]}"#;
+    let bot = "let n = 0; module.exports.loop = () => console.log('probe', module.user, module.timestamp, require.timestamp, ++n);";
+    std::fs::write(dir.0.join("db.json"), db.replace("PLAIN", &"0".repeat(2500)).replace("BOT", bot)).unwrap();
+    for on in [false, true] {
+        let mut lines = bench(&dir.0, on, 2, &["--load", "."]);
+        lines.sort();
+        assert_eq!(lines, ["u1 0 0 1", "u1 0 0 2", "u2 1700000000123 1700000000123 1", "u2 1700000000123 1700000000123 2"]);
+    }
 }
 
 /// Doc bodies of the world below by room, each given an `_id` in this order, which is the order `roomObjects` holds them
@@ -176,10 +228,74 @@ fn scenario(dir: &Path, bot: &str, more: &[(&str, &str)]) -> String {
     file.to_str().unwrap().to_string()
 }
 
+#[test]
+fn bench_memory_counts_the_players_in_the_input_world() {
+    let dir = Dir::new("input-memory");
+    let file = scenario(&dir.0, "module.exports.loop = function () {};", &[]);
+    // A zero-tick copy never runs player VMs
+    bench(&dir.0, false, 0, &["--scenario", &file, "--save", "state", "--bots", "1000", "--max-memory-mb", "39"]);
+
+    for (input, want) in [
+        (vec!["--load", "state", "--warmup", "0", "--ticks", "1"], "2 bots need about 40 MB"),
+        (vec!["--scenario", &file, "--tile", "2", "--warmup", "1", "--ticks", "0"], "4 bots need about 80 MB"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_krebs"))
+            .current_dir(&dir.0)
+            .args(["bench", "--bots", "0", "--max-memory-mb", "39"])
+            .args(input)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && error.contains(want), "expected {want}, got {}: {error}", out.status);
+    }
+}
+
 fn on_the_world(name: &str, bot: &str, more: &[(&str, &str)], ticks: u32) -> (Vec<String>, Vec<String>) {
     let dir = Dir::new(name);
     let file = scenario(&dir.0, bot, more);
     (bench(&dir.0, false, ticks, &["--scenario", &file]), bench(&dir.0, true, ticks, &["--scenario", &file]))
+}
+
+#[test]
+fn boxed_raw_memory_keeps_identity_until_save() {
+    let bot = r#"
+        module.exports.loop = () => {
+            const i = Game.time - 1000;
+            if (i === 4) {
+                RawMemory._parsed = {toJSON() { return undefined; }};
+                RawMemory.segments[4] = 'discarded';
+                return;
+            }
+            if (i) console.log('probe', i, typeof RawMemory.get(), JSON.stringify(RawMemory.get()), RawMemory.segments[4]);
+            if (i > 3) return;
+            const value = i === 3 ? 'plain' : new String(i === 2 ? '' : 'boxed');
+            if (i === 0) value.toString = value.valueOf = () => { throw Error('coerced'); };
+            RawMemory.set(value);
+            if (RawMemory.get() !== value) throw Error('identity changed');
+            RawMemory.setActiveSegments([4]);
+            RawMemory.segments[4] = 'kept' + i;
+        };
+    "#;
+    let (off, on) = on_the_world("boxed-memory", bot, &[], 6);
+    assert_eq!(off, on);
+    assert_eq!(off, [r#"1 string "boxed" kept0"#, r#"2 string "boxed" kept1"#, r#"3 string "" kept2"#, r#"5 string "plain" kept3"#]);
+}
+
+/// A flag is in `Game.flags` and the room's list on every tick from the one after it was placed until it is removed.
+#[test]
+fn a_flag_stays_until_it_is_removed() {
+    let bot = r#"
+        let n = 0;
+        module.exports.loop = () => {
+            const room = Object.values(Game.rooms)[0], flag = Game.flags.rally;
+            console.log('probe', ++n, flag ? flag.pos.x : '-', room.find(FIND_FLAGS).map(f => f.name + f.pos.x).join() || '-');
+            if (n === 1) room.createFlag(7, 7, 'rally');
+            if (n === 4 && flag) flag.setPosition(9, 7);
+            if (n === 6 && flag) flag.remove();
+        };
+    "#;
+    let want = ["1 - -", "2 7 rally7", "3 7 rally7", "4 7 rally7", "5 9 rally9", "6 9 rally9", "7 - -", "8 - -"];
+    assert_eq!(probes_both("flags", bot, 8), want);
 }
 
 /// First line that differs, with its neighbour's tag, instead of two walls of text.
@@ -257,6 +373,31 @@ fn a_setter_added_in_the_loop_never_sees_a_raw_doc() {
     assert_eq!(lines, PROTO_SETTER_IN_LOOP, "{lines:?}");
 }
 
+/// Game setup still writes each raw object once to objectsByRoom, after the driver's copy
+#[test]
+fn inherited_setters_see_game_setup_but_not_input_maps() {
+    let bot = r#"
+        const writes = [0, 0, 0];
+        module.exports.loop = () => {
+            if (Game.time === 1000) {
+                const room = Game.rooms.W1N1;
+                [room.name, Game.creeps.Mine.id, room.find(FIND_SOURCES)[0].id].forEach((key, i) => {
+                    Object.defineProperty(Object.prototype, key, {configurable: true, set(value) {
+                        Object.defineProperty(this, key, {value, writable: true, enumerable: true, configurable: true});
+                        if (value && value._id === key) {
+                            writes[i]++;
+                            if (value.type === 'creep') value.name += 'X';
+                        }
+                    }});
+                });
+            } else console.log('probe', ...writes, Object.keys(Game.creeps).includes('MineX'));
+        };
+    "#;
+    let (off, on) = on_the_world("input-maps", bot, &[], 2);
+    assert_eq!(off, ["0 1 1 true"]);
+    assert_eq!(on, off);
+}
+
 #[test]
 fn a_replaced_proxy_gets_a_handler_per_store() {
     let lines = probes_both("proxy", include_str!("fixtures/setup/proxy_replaced.js"), 9);
@@ -315,7 +456,102 @@ fn a_flipped_enumerable_bit_leaves_the_list() {
     assert!(lines[1].contains("sources 2") && lines[1].contains("toLocaleString@5,5:7"), "{lines:?}");
 }
 
+#[test]
+fn a_public_unwritten_segment_has_an_enumerable_undefined_data_key() {
+    let dir = Dir::new("foreign-segment");
+    let reader = r#"
+        module.exports.loop = function () {
+            const f = RawMemory.foreignSegment;
+            if (f) {
+                console.log('probe', f.username, f.id, Object.keys(f).join(','), Object.getPrototypeOf(f) === null,
+                            f.data === undefined ? 'unwritten' : JSON.stringify(f.data));
+            } else {
+                console.log('probe', 'foreignSegment' in RawMemory ? 'unexpected' : 'absent');
+            }
+            RawMemory.setActiveForeignSegment('u2', Game.time - 1000 + 7);
+        };
+    "#;
+    let file = scenario(&dir.0, reader, &[]);
+    let publisher = r#"
+        module.exports.loop = function () {
+            RawMemory.setPublicSegments([7, 8, 9]);
+            RawMemory.segments[8] = 'stored';
+            RawMemory.segments[9] = '';
+            RawMemory.segments[10] = 'private';
+        };
+    "#;
+    std::fs::write(dir.0.join("idle/main.js"), publisher).unwrap();
+    for on in [false, true] {
+        let lines = bench(&dir.0, on, 5, &["--scenario", &file]);
+        assert_eq!(lines, [
+            "absent",
+            "u2 7 username,id,data true unwritten",
+            r#"u2 8 username,id,data true "stored""#,
+            r#"u2 9 username,id,data true """#,
+            "absent",
+        ]);
+    }
+}
+
+#[test]
+fn an_omitted_foreign_username_stays_undefined() {
+    let dir = Dir::new("foreign-username");
+    let db = r#"{"collections":[
+        {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{
+            "gameTime":1000,"publicMemorySegments:u2":"3,4","memorySegments:u2":{"3":"stored","5":"private"}}}]},
+        {"name":"users","data":[{"_id":"u2","username":"Bob","usernameLower":"bob"},
+            {"_id":"u1","username":"Alice","active":1,"cpu":100,"cpuAvailable":10000}]},
+        {"name":"users.code","data":[{"user":"u1","branch":"live","activeWorld":true,"modules":{"main":"BOT"}}]},
+        {"name":"rooms","data":[{"_id":"W1N1","status":"normal"}]},
+        {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+        {"name":"rooms.objects","data":[
+            {"_id":"c1","room":"W1N1","type":"controller","x":20,"y":20,"user":"u1","level":1,"downgradeTime":20000}]}
+    ]}"#;
+    let bot = "let n = 0; module.exports.loop = () => {\
+        const f = RawMemory.foreignSegment;\
+        if (f) console.log('probe', Object.keys(f).join(','), f.username === undefined ? 'unnamed' : f.username, f.id, String(f.data));\
+        else console.log('probe', 'foreignSegment' in RawMemory ? 'unexpected' : 'absent');\
+        if (n < 3) RawMemory.setActiveForeignSegment(undefined, 3 + n);\
+        else RawMemory.setActiveForeignSegment(n === 3 ? 'Bob' : null, 3);\
+        ++n;\
+    };";
+    std::fs::write(dir.0.join("db.json"), db.replace("PLAIN", &"0".repeat(2500)).replace("BOT", bot)).unwrap();
+    for on in [false, true] {
+        let lines = bench(&dir.0, on, 6, &["--load", "."]);
+        assert_eq!(lines, [
+            "absent",
+            "username,id,data unnamed 3 stored",
+            "username,id,data unnamed 4 undefined",
+            "absent",
+            "username,id,data Bob 3 stored",
+            "absent",
+        ]);
+    }
+}
+
 const PROTO_SETTER_IN_LOOP: [&str; 6] = ["2 3000", "0 0 false", "3 3000", "4 3000", "5 3000", "6 3000"];
 const PROXY_REPLACED: [&str; 5] = ["1 1 1", "2 2 1", "3 3 1", "4 4 1", "5 5 1"];
 const PROTO_SETTER_IN_SETUP: [&str; 9] = ["1 undefined 1", "2 0 1", "3 7 1", "4 0 1", "5 7 1", "6 0 1", "7 7 1", "8 0 1", "9 7 1"];
 const PROTO_GETTERS_IN_SETUP: [&str; 9] = ["1 undefined undefined", "2 1 2", "3 1 2", "4 1 2", "5 1 2", "6 1 2", "7 1 2", "8 1 2", "9 1 2"];
+
+/// The game constants are written with plain assignments once no module has run since a look at their names (game.js
+/// makeCopyConstants). The expected lines are what the engine printed when it wrote each through the global object.
+#[test]
+fn the_constants_come_back_every_tick_whatever_a_bot_did_to_them() {
+    let lines = probes_both("constants", include_str!("fixtures/setup/constants.js"), 12);
+    assert_eq!(lines, include_str!("fixtures/setup/constants.txt").lines().collect::<Vec<_>>());
+}
+
+/// The same for a bot whose own top-level names hide some of them: its variables keep their values.
+#[test]
+fn a_name_of_the_bots_own_that_hides_a_constant_is_left_alone() {
+    let dir = Dir::new("constants-hidden");
+    let bot = dir.0.join("bot");
+    std::fs::create_dir_all(&bot).unwrap();
+    std::fs::write(bot.join("main.js"), include_str!("fixtures/setup/constants_hidden.js")).unwrap();
+    std::fs::write(bot.join("late.js"), include_str!("fixtures/setup/constants_hidden_late.js")).unwrap();
+    for on in [false, true] {
+        let lines = bench(&dir.0, on, 12, &["--bots", "1", "--world", "2x2", "--bot", bot.to_str().unwrap()]);
+        assert_eq!(lines, include_str!("fixtures/setup/constants_hidden.txt").lines().collect::<Vec<_>>());
+    }
+}

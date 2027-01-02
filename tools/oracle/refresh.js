@@ -3,7 +3,7 @@
 // Prints for each file how many results changed, and the first difference of up to five of them.
 'use strict';
 const fs = require('fs');
-const { run, log } = require('./processor');
+const { runFixture, log } = require('./processor');
 const diff = (a, b, at = '') => {
   if (JSON.stringify(a) === JSON.stringify(b)) return null;
   if (a && b && typeof a === 'object' && typeof b === 'object' && Array.isArray(a) === Array.isArray(b)) {
@@ -18,7 +18,7 @@ const diff = (a, b, at = '') => {
     let changed = 0;
     for (const c of lines) {
       if (!c.scenario) throw new Error(`${f}: no scenario`);
-      const now = await run(c.scenario);
+      const now = await runFixture(c.scenario);
       const strip = ({ reached, ...r }) => r;
       const d = diff(strip(c.result), strip(JSON.parse(JSON.stringify(now))));
       if (d && ++changed <= 5) log(`  ${c.name}: ${d}`);

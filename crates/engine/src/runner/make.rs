@@ -25,7 +25,7 @@ use crate::intents::{RoomIntents, UserRoomIntents};
 use crate::live::{self, V};
 use crate::policy;
 use crate::world::{GlobalIntentsDoc, Inbox, RoomIdx, UserIdx, UserState, World};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// make.js:69 (RUN-SKIP).
@@ -35,6 +35,16 @@ pub const BUCKET_ERROR: &str = "Script execution has been terminated: CPU bucket
 /// `cpu: 'error'` in a `user:<id>/cpu` push (make.js:263-266, 306): `TickReport.cpu` carries numbers only.
 pub const CPU_ERROR: u32 = u32::MAX;
 
+// driver/lib/index.js:145 users.find({$and: [{active: {$ne: 0}}, {cpu: {$gt: 0}}]})
+fn eligible(d: &Obj) -> bool {
+    loki_ne_zero(d.get(atom!("active"))) && loki_cmp(d.get(atom!("cpu")), 0.0, false, true)
+}
+
+/// Players that may need a VM in this world, including those waiting out a penalty or a negative bucket
+pub fn potential_runners(w: &World) -> usize {
+    w.users.iter().enumerate().filter(|(i, u)| eligible(&u.doc) && has_objects(w, *i as UserIdx)).count()
+}
+
 /// Eligibility `active != 0 && cpu > 0` with Loki operator semantics, RUN-SKIP penalty, CPU-NEGATIVE-SKIP,
 /// RUN-DEACTIVATE. Skipped users get their `RunOutput` directly.
 pub fn users_to_run(w: &World, time: u64) -> (Vec<RunJob>, Vec<RunOutput>) {
@@ -43,8 +53,7 @@ pub fn users_to_run(w: &World, time: u64) -> (Vec<RunJob>, Vec<RunOutput>) {
     let (mut jobs, mut skipped) = (Vec::new(), Vec::new());
     for (i, u) in w.users.iter().enumerate() {
         let (i, d) = (i as UserIdx, &*u.doc);
-        // vanilla: driver/lib/index.js:145 users.find({$and: [{active: {$ne: 0}}, {cpu: {$gt: 0}}]})
-        if !(loki_ne_zero(d.get(atom!("active"))) && loki_cmp(d.get(atom!("cpu")), 0.0, false, true)) {
+        if !eligible(d) {
             continue;
         }
         // vanilla: make.js:125 getUserData runs before data.js:103 (the deactivation check)
@@ -90,7 +99,8 @@ pub fn save_run(w: &mut World, outs: Vec<RunOutput>) -> Saved {
 
 /// `save_run` with the real-clock reading of CLK-NOTIFY passed in (tests pin it).
 fn save_run_at(w: &mut World, mut outs: Vec<RunOutput>, now: f64) -> Saved {
-    let mut s = Saved::default();
+    // Stored commands are already in the room, even when this tick's runner skips the user
+    let mut s = Saved { buckets: std::mem::take(&mut w.replay_rooms), ..Saved::default() };
     for (room, user, id, intent) in std::mem::take(&mut w.manual_intents) {
         // vanilla: backend/lib/game/api/game.js:522 $merge {users: {[uid]: {objectsManual: {[id]: intent}}}}
         let manual = &mut user_entry(&mut s.buckets, room, user).manual;
@@ -100,17 +110,23 @@ fn save_run_at(w: &mut World, mut outs: Vec<RunOutput>, now: f64) -> Saved {
         }
     }
     outs.sort_by_key(|o| o.user);
+    let mut names = ExactNames::default();
     for o in outs {
-        save_one(w, o, &mut s, now);
+        save_one(w, o, &mut s, now, &mut names);
     }
     s
 }
 
-fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64) {
+#[derive(Default)]
+struct ExactNames {
+    scanned: bool,
+    index: Option<HashMap<Arc<str>, UserIdx>>,
+}
+
+fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64, names: &mut ExactNames) {
     let u = o.user;
     let max = w.config.cpu_max_per_tick as f64;
     let bucket_size = w.config.cpu_bucket_size as f64;
-    let fix_seg0 = w.compat.fix("ID-FOREIGN-SEG0");
     let npc = matches!(w.users[u as usize].id.as_str(), "2" | "3");
     match o.status {
         RunStatus::Deactivated => {
@@ -145,7 +161,7 @@ fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64) {
                 PreRun::Run(_) => {}
             }
         }
-        RunStatus::Done | RunStatus::PartialError => bill(w, &o, s, max, bucket_size, fix_seg0),
+        RunStatus::Done | RunStatus::PartialError => bill(w, &o, s, max, bucket_size, names),
         RunStatus::TotalError | RunStatus::Reset(_) => {}
     }
     if matches!(o.status, RunStatus::Reset(super::ResetReason::HardTimeout)) {
@@ -214,14 +230,25 @@ fn save_one(w: &mut World, o: RunOutput, s: &mut Saved, now: f64) {
             w.global_intents.push(GlobalIntentsDoc { user: u, from_api: false, arrival, intents: g });
         }
         for (room, objects) in ui.rooms {
-            // $merge {users: {[uid]: {objects}}}: one run per user and tick, so `objects` is still empty
-            user_entry(&mut s.buckets, room, u).objects = objects;
+            let prior = &mut user_entry(&mut s.buckets, room, u).objects;
+            if prior.is_empty() {
+                *prior = objects;
+                continue;
+            }
+            // Storage merges fresh commands over the replay fixture without moving existing keys
+            let stored = prior.len();
+            for (id, intents) in objects {
+                match prior[..stored].iter_mut().find(|(k, _)| *k == id) {
+                    Some((_, prev)) => *prev = merge(prev, &intents),
+                    None => prior.push((id, intents)),
+                }
+            }
         }
     }
 }
 
 /// make.js:192-273: billing `$set`, segment settings, public segments, visuals, cpu stats.
-fn bill(w: &mut World, o: &RunOutput, s: &mut Saved, max: f64, bucket_size: f64, fix_seg0: bool) {
+fn bill(w: &mut World, o: &RunOutput, s: &mut Saved, max: f64, bucket_size: f64, names: &mut ExactNames) {
     let u = o.user;
     let count = o.intents.as_ref().map_or(0, |i| i.count);
     let cpu_used = (o.used_clean_ms + 0.2 * count as f64).ceil();
@@ -249,7 +276,7 @@ fn bill(w: &mut World, o: &RunOutput, s: &mut Saved, max: f64, bucket_size: f64,
         put(doc, atom!("cpuAvailable"), &V::Num(avail));
     }
     if let Some(afs) = seg("activeForeignSegment") {
-        active_foreign_segment(w, u, afs, fix_seg0);
+        active_foreign_segment(w, u, afs, names);
     }
     if let Some(p) = seg("publicSegments") {
         if live::truthy(&live::from_val(&p)) {
@@ -264,8 +291,29 @@ fn bill(w: &mut World, o: &RunOutput, s: &mut Saved, max: f64, bucket_size: f64,
     s.cpu.push((u, used, mem.min(CPU_ERROR as usize - 1) as u32));
 }
 
+fn foreign_user(w: &World, n: &str, names: &mut ExactNames) -> Option<UserIdx> {
+    // The shipped lazy username index returns the first exact match. Avoid indexing for a single lookup
+    if !names.scanned {
+        names.scanned = true;
+        return w.users.iter().position(|u| {
+            u.doc.get(atom!("username")).and_then(Val::as_str) == Some(n) && !crate::loki::is_removed_user(u)
+        }).map(|i| i as UserIdx);
+    }
+    let exact = names.index.get_or_insert_with(|| {
+        let mut index = HashMap::with_capacity(w.users.len());
+        for (i, user) in w.users.iter().enumerate().filter(|(_, u)| !crate::loki::is_removed_user(u)) {
+            if let Some(Val::Str(name)) = user.doc.get(atom!("username")) {
+                index.entry(name.clone()).or_insert(i as UserIdx);
+            }
+        }
+        index
+    });
+    exact.get(n).copied()
+}
+
 /// make.js:216-247.
-fn active_foreign_segment(w: &mut World, u: UserIdx, afs: Val, fix_seg0: bool) {
+fn active_foreign_segment(w: &mut World, u: UserIdx, afs: Val, names: &mut ExactNames) {
+    let fix_seg0 = w.compat.fix("ID-FOREIGN-SEG0");
     let set = |v: Option<&Val>| match v {
         None => false,
         Some(x) if fix_seg0 => !matches!(x, Val::Null), // ID-FOREIGN-SEG0 fixed: 0 is an id
@@ -295,11 +343,8 @@ fn active_foreign_segment(w: &mut World, u: UserIdx, afs: Val, fix_seg0: bool) {
     // db.users.findOne({username}), then $set in `finally` even when the lookup threw. The query crosses the
     // storage RPC as JSON, so an undefined username is `{}`: the first users doc. Otherwise Loki $eq (exact).
     let target = match name.as_ref() {
-        None => (!w.users.is_empty()).then_some(0),
-        Some(n) => n.as_str().and_then(|n| {
-            let t = *w.usernames.get(n.to_lowercase().as_str())?;
-            (w.users[t as usize].doc.get(atom!("username")).and_then(Val::as_str) == Some(n)).then_some(t)
-        }),
+        None => w.users.iter().position(|user| !crate::loki::is_removed_user(user)).map(|i| i as UserIdx),
+        Some(n) => n.as_str().and_then(|n| foreign_user(w, n, names)),
     };
     if let Some(t) = target {
         let td = &w.users[t as usize];
@@ -637,11 +682,204 @@ mod tests {
     use crate::policy::{Compat, Profile, VClock};
     use crate::room_name::RoomXY;
     use crate::world::*;
-    use std::collections::HashMap;
     use util::jsstr::JsStr;
     use util::json::Json;
 
     const CASES: &str = include_str!("../../tests/fixtures/make/cases.ndjson");
+    #[test]
+    fn replay_merges_queued_moves_once_without_rebilling() {
+        use crate::loki::{import, import_for_replay, ImportOpts};
+        use crate::processor::{install, process_room, TickCtx};
+
+        let opts = ImportOpts { seed: 7, profile: Profile::Private, now_ms: 1000, nominal_tick_ms: 1000 };
+        let queue = r#"{"room":"W1N1","_id":"q","$loki":1,"meta":{},"users":{"u":{"objects":{
+            "a":{"move":{"id":"undefined","direction":3}},
+            "b":{"move":{"id":"undefined","direction":5}}
+        }}}}"#;
+        let db = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":10,"activeRooms":["W1N1"]}}]},
+            {"name":"users","data":[{"_id":"u","active":1,"cpu":100,"cpuAvailable":1000}]},
+            {"name":"rooms","data":[{"_id":"W1N1","status":"normal"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[
+                {"_id":"a","type":"creep","user":"u","room":"W1N1","name":"A","x":10,"y":10,"ageTime":200,
+                 "hits":100,"hitsMax":100,"fatigue":0,"body":[{"type":"move","hits":100}],"store":{}},
+                {"_id":"b","type":"creep","user":"u","room":"W1N1","name":"B","x":20,"y":20,"ageTime":200,
+                 "hits":100,"hitsMax":100,"fatigue":0,"body":[{"type":"move","hits":100}],"store":{}},
+                {"_id":"c","type":"creep","user":"u","room":"W1N1","name":"C","x":30,"y":30,"ageTime":200,
+                 "hits":100,"hitsMax":100,"fatigue":0,"body":[{"type":"move","hits":100}],"store":{}}]},
+            {"name":"rooms.intents","data":[QUEUE]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500)).replace("QUEUE", queue);
+        let (mut normal, report) = import(&db, &opts).unwrap();
+        assert_eq!(report.pending_intents, 1);
+        assert!(save_run(&mut normal, vec![]).buckets.is_empty());
+        let mut removed = import_for_replay(&db, &opts).unwrap();
+        assert!(save_run(&mut removed.fork(), vec![]).buckets.is_empty());
+        crate::mapgen::remove_room(&mut removed, "W1N1").unwrap();
+        assert!(save_run(&mut removed, vec![]).buckets.is_empty());
+        for invalid in [
+            db.replace(queue, &format!("{queue},{queue}")),
+            db.replace(r#""a""#, r#""room""#),
+            db.replace(r#""users":{"u":"#, r#""users":{"absent":"#),
+            db.replace(r#""users":{"u":"#, r#""unexpected":1,"users":{"u":"#),
+            db.replace(r#""_id":"q""#, r#""_id":2"#),
+            db.replace(r#""objects":"#, r#""objectsManual":"#),
+            db.replace(r#""direction":5"#, r#""direction":2.5"#),
+            db.replace(r#""direction":5"#, r#""direction":9"#),
+            db.replace(r#""direction":5"#, r#""direction":"5""#),
+            db.replace(r#""id":"undefined""#, r#""id":"a""#),
+            db.replace(r#""user":"u""#, r#""user":"v""#),
+            db.replace(r#""type":"creep""#, r#""type":"tower""#),
+            db.replace(r#""activeRooms":["W1N1"]"#, r#""activeRooms":[]"#),
+        ] {
+            assert_ne!(invalid, db);
+            assert!(import_for_replay(&invalid, &opts).is_err());
+        }
+
+        // Only the fresh move costs CPU. The two clean times catch both omitting it and charging an old move
+        let fresh = Json::parse(r#"{"count":1,"intents":{"W1N1":{
+            "c":{"say":{"message":"new","isPublic":true}},
+            "b":{"move":{"id":"undefined","direction":1}},
+            "a":{"say":{"message":"hi","isPublic":true}}
+        }}}"#).unwrap();
+        let depleted = db.replace(r#""cpuAvailable":1000"#, r#""cpuAvailable":-5"#);
+        for (data, clean) in [(&depleted, None), (&db, Some(0.0)), (&db, Some(0.75))] {
+            let mut w = import_for_replay(data, &opts).unwrap();
+            let (jobs, mut outs) = users_to_run(&w, w.time);
+            if let Some(ms) = clean {
+                assert_eq!((jobs.len(), outs.len()), (1, 0));
+                let mut out = super::output(jobs[0].user, RunStatus::Done, None);
+                out.used_clean_ms = ms;
+                out.used_time = 1;
+                out.intents = Some(crate::intents::parse_store_output(&fresh, &w.meta));
+                outs.push(out);
+            } else {
+                assert_eq!((jobs.len(), outs.len()), (0, 1));
+                assert!(matches!(outs[0].status, RunStatus::Skipped));
+            }
+
+            let mut saved = save_run(&mut w, outs);
+            assert_eq!(w.users[0].doc.get(atom!("cpuAvailable")), Some(&Val::Num(if clean.is_some() { 1099.0 } else { 95.0 })));
+            assert_eq!(saved.cpu.len(), if clean.is_some() { 1 } else { 0 });
+            assert_eq!(saved.buckets.len(), 1);
+            let bucket = saved.buckets.remove(&0).unwrap();
+            assert_eq!(bucket.users.len(), 1);
+            let entry = &bucket.users[0];
+            assert!(entry.manual.is_empty());
+            let ids: Vec<_> = entry.objects.iter().map(|(id, _)| &**id).collect();
+            assert_eq!(ids, if clean.is_some() { vec!["a", "b", "c"] } else { vec!["a", "b"] });
+
+            assert_eq!(w.active.take(), [0]);
+            let ctx = TickCtx {
+                time: w.time, vnow: w.clock.at(w.time), seed: w.seed, compat: &w.compat, config: &w.config,
+                meta: &w.meta, terrain: &w.terrain, access: &w.access, users: &w.users, user_ids: &w.user_ids,
+                hooks: &Default::default(), order_override: None,
+            };
+            let result = process_room(&ctx, 0, &w.rooms[0], bucket);
+            assert_eq!(result.crashed, None);
+            install(&mut w, vec![result]);
+            let a = &w.rooms[0].objects[0].obj;
+            let b = &w.rooms[0].objects[1].obj;
+            let pos = |o: &Obj| [atom!("x"), atom!("y")].map(|k| o.get(k).and_then(Val::as_f64).unwrap());
+            assert_eq!(pos(a), [11.0, 10.0]);
+            assert_eq!(pos(b), [20.0, if clean.is_some() { 19.0 } else { 21.0 }]);
+            let log = a.get(atom!("actionLog")).and_then(Val::as_obj).unwrap();
+            let say = log.get(atom!("say")).and_then(Val::as_obj);
+            assert_eq!(say.and_then(|s| s.get(atom!("message"))).and_then(Val::as_str), clean.map(|_| "hi"));
+            w.time += 1;
+            assert!(save_run(&mut w, vec![]).buckets.is_empty());
+        }
+    }
+
+    #[test]
+    fn replay_tower_repairs_keep_stored_order() {
+        use crate::loki::{import, import_for_replay, ImportOpts};
+        use crate::processor::{install, process_room, TickCtx};
+
+        let opts = ImportOpts { seed: 7, profile: Profile::Private, now_ms: 1000, nominal_tick_ms: 1000 };
+        let db = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":10,"activeRooms":["W1N1"]}}]},
+            {"name":"users","data":[{"_id":"u","active":1,"cpu":100,"cpuAvailable":1000},{"_id":"v"}]},
+            {"name":"rooms","data":[{"_id":"W1N1","status":"normal"},{"_id":"W2N1","status":"normal"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"},{"room":"W2N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[
+                {"_id":"a","type":"tower","user":"u","room":"W1N1","x":10,"y":12,"store":{"energy":100}},
+                {"_id":"b","type":"tower","user":"u","room":"W1N1","x":11,"y":12,"store":{"energy":100}},
+                {"_id":"r","type":"road","room":"W1N1","x":13,"y":12,"hits":4800,"hitsMax":5000,"nextDecayTime":1800},
+                {"_id":"s","type":"road","room":"W1N1","x":14,"y":12,"hits":4800,"hitsMax":5000,"nextDecayTime":1800},
+                {"_id":"c","type":"creep","user":"u","room":"W1N1","name":"C","x":20,"y":20,"ageTime":200,
+                 "hits":100,"hitsMax":100,"fatigue":0,"body":[{"type":"move","hits":100}],"store":{}}]},
+            {"name":"rooms.intents","data":[{"room":"W1N1","users":{"u":{"objects":{
+                "b":{"repair":{"id":"r","x":null,"y":null}},
+                "a":{"repair":{"id":"r","x":null,"y":null}},
+                "c":{"move":{"id":"undefined","direction":3}}
+            }}}}]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let (mut normal, report) = import(&db, &opts).unwrap();
+        assert_eq!(report.pending_intents, 1);
+        assert!(save_run(&mut normal, vec![]).buckets.is_empty());
+
+        // Whichever tower repairs first fills the road. A fresh retarget must keep b's position
+        let event = |tower: &str, road: &str| format!(
+            r#"{{"event":7,"objectId":"{tower}","data":{{"targetId":"{road}","amount":800,"energySpent":10}}}}"#
+        );
+        let depleted = db.replace(r#""cpuAvailable":1000"#, r#""cpuAvailable":-5"#);
+        for (data, clean) in [(&depleted, None), (&db, Some(0.0)), (&db, Some(0.75))] {
+            let mut w = import_for_replay(data, &opts).unwrap();
+            let (jobs, mut outs) = users_to_run(&w, w.time);
+            if let Some(ms) = clean {
+                let mut out = super::output(jobs[0].user, RunStatus::Done, None);
+                out.used_clean_ms = ms;
+                out.used_time = 1;
+                let j = Json::parse(r#"{"count":1,"intents":{"W1N1":{"b":{"repair":{"id":"s","x":null,"y":null}}}}}"#).unwrap();
+                out.intents = Some(crate::intents::parse_store_output(&j, &w.meta));
+                outs.push(out);
+            } else {
+                assert!(matches!(outs[0].status, RunStatus::Skipped));
+            }
+            let mut saved = save_run(&mut w, outs);
+            assert_eq!(w.users[0].doc.get(atom!("cpuAvailable")), Some(&Val::Num(if clean.is_some() { 1099.0 } else { 95.0 })));
+            assert_eq!(w.active.take(), [0]);
+            let ctx = TickCtx {
+                time: w.time, vnow: w.clock.at(w.time), seed: w.seed, compat: &w.compat, config: &w.config,
+                meta: &w.meta, terrain: &w.terrain, access: &w.access, users: &w.users, user_ids: &w.user_ids,
+                hooks: &Default::default(), order_override: None,
+            };
+            let result = process_room(&ctx, 0, &w.rooms[0], saved.buckets.remove(&0).unwrap());
+            assert_eq!(result.crashed, None);
+            install(&mut w, vec![result]);
+            let room = &w.rooms[0];
+            let events = if clean.is_some() { format!("{},{}", event("b", "s"), event("a", "r")) } else { event("b", "r") };
+            assert_eq!(&*room.event_log, format!("[{events}]"));
+            let docs = &room.objects;
+            let energy = |i: usize| docs[i].obj.get(atom!("store")).and_then(Val::as_obj).unwrap().get(atom!("energy")).and_then(Val::as_f64);
+            assert_eq!(energy(0), Some(if clean.is_some() { 90.0 } else { 100.0 }));
+            assert_eq!(energy(1), Some(90.0));
+            assert_eq!(docs[2].obj.get(atom!("hits")), Some(&Val::Num(5000.0)));
+            assert_eq!(docs[3].obj.get(atom!("hits")), Some(&Val::Num(if clean.is_some() { 5000.0 } else { 4800.0 })));
+            assert_eq!(docs[4].obj.get(atom!("x")), Some(&Val::Num(21.0)));
+            assert!(save_run(&mut w, vec![]).buckets.is_empty());
+        }
+        for bad in [
+            db.replace(r#""type":"tower","user":"u""#, r#""type":"tower","user":"v""#),
+            db.replace(r#""type":"tower","user":"u""#, r#""type":"tower""#),
+            db.replace(r#""type":"tower""#, r#""type":"creep""#),
+            db.replace(r#""type":"tower","user":"u","room":"W1N1""#, r#""type":"tower","user":"u","room":"W2N1""#),
+            db.replace(r#""type":"road","room":"W1N1""#, r#""type":"road","room":"W2N1""#),
+            db.replace(r#""id":"r""#, r#""id":"""#),
+            db.replace(r#""id":"r""#, r#""id":"absent""#),
+            db.replace(r#""id":"r""#, r#""id":"c""#),
+            db.replace(r#""id":"r""#, r#""id":3"#),
+            db.replace(r#""y":null"#, r#""y":null,"extra":1"#),
+            db.replace(r#""x":null,"#, ""),
+            db.replace(r#""y":null"#, r#""y":12"#),
+            db.replace(r#""repair":"#, r#""attack":"#),
+            db.replace(r#""repair":"#, r#""move":{},"repair":"#),
+        ] {
+            assert_ne!(bad, db);
+            assert!(import_for_replay(&bad, &opts).is_err_and(|e| e.starts_with("rooms.intents[0]:")));
+        }
+    }
 
     /// Undoes gen.js's `{"$repeat": [char, n]}` compaction.
     fn expand(j: &Json) -> Json {
@@ -706,15 +944,100 @@ mod tests {
             disabled_cronjobs: Vec::new(),
         });
         w.access = Arc::new(AccessSnapshot { version: 0, accessible: Vec::new(), status: HashMap::new() });
-        // usernameLower is not in the fixture docs: index by the lowercased username as before.
-        w.usernames = Arc::new(w.users.iter().enumerate().filter_map(|(i, u)| Some((u.doc.get(crate::atom!("username"))?.as_str()?.to_lowercase().into(), i as UserIdx))).collect());
         w.index.presence = (0..w.users.len()).map(|_| Arc::new(BTreeMap::from([(0, Presence { objects: 1, ..Default::default() })]))).collect();
         w.next_seq = 0;
         w
     }
 
+    #[test]
+    fn foreign_segment_uses_exact_username_after_import() {
+        use crate::coll::{write, Write};
+        use crate::loki::{import, ImportOpts};
+        use crate::runner::data::build_input;
+
+        let db = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{
+                "memorySegments:u2":{"7":"seven"},"publicMemorySegments:u2":"7",
+                "memorySegments:u3":{"7":"other"},"publicMemorySegments:u3":"7",
+                "memorySegments:u4":{"7":"stale"},"publicMemorySegments:u4":"7"
+            }}]},
+            {"name":"users","data":[
+                {"_id":"u1","username":"Alice","active":1,"cpu":50,"cpuAvailable":100},
+                {"_id":"u2","username":"Other","defaultPublicSegment":7},
+                {"_id":"u3","username":"other","usernameLower":"other","defaultPublicSegment":7},
+                {"_id":"u4","username":"\u00c9ve","usernameLower":"old","defaultPublicSegment":7},
+                {"_id":"u5","username":"other","usernameLower":"other","defaultPublicSegment":7}
+            ]},
+            {"name":"rooms","data":[{"_id":"W1N1","status":"normal"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[{"_id":"a","room":"W1N1","type":"spawn","user":"u1","x":10,"y":10}]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let opts = ImportOpts { seed: 7, profile: Profile::Private, now_ms: 1000, nominal_tick_ms: 1000 };
+        let (mut base, _) = import(&db, &opts).unwrap();
+        for (name, removed, expected) in [
+            ("Other", false, Some("seven")),
+            ("other", false, Some("other")),
+            ("OTHER", false, None),
+            ("\u{c9}ve", false, Some("stale")),
+            ("old", false, None),
+            ("Other", true, None),
+        ] {
+            let mut w = base.fork();
+            if removed {
+                write(&mut w, "users", vec![Write::Remove("u2".into())]).unwrap();
+            }
+            let job = users_to_run(&w, w.time).0.remove(0);
+            assert!(build_input(&w, &job).foreign_segment.is_none());
+            let request = Json::parse(&format!(r#"{{"activeForeignSegment":{{"username":"{name}"}}}}"#)).unwrap();
+            save_run(&mut w, vec![output(job.user, &request, None)]);
+            let selected = w.users[0].doc.get(atom!("activeForeignSegment")).and_then(Val::as_obj).unwrap();
+            assert_eq!(selected.get(atom!("user_id")).is_some(), expected.is_some());
+            w.time += 1;
+            let segment = build_input(&w, &job).foreign_segment;
+            assert_eq!(segment.map(|(n, id, s)| (n, id, s.to_string_lossy())), expected.map(|s| (name.into(), 7, s.to_string())));
+        }
+
+        // A scan and subsequent indexed lookups must all select the first live exact duplicate
+        let request = Json::parse(r#"{"activeForeignSegment":{"username":"other"}}"#).unwrap();
+        for (removed, expected) in [(false, "u3"), (true, "u5")] {
+            let mut w = base.fork();
+            if removed {
+                write(&mut w, "users", vec![Write::Remove("u3".into())]).unwrap();
+            }
+            save_run(&mut w, [0, 1, 3].map(|i| output(i, &request, None)).into());
+            for i in [0, 1, 3] {
+                let selected = w.users[i].doc.get(atom!("activeForeignSegment")).and_then(Val::as_obj).unwrap();
+                assert_eq!(selected.get(atom!("user_id")).and_then(Val::as_str), Some(expected));
+            }
+        }
+
+        // An undefined username becomes an empty query on the storage RPC
+        write(&mut base, "users", vec![Write::Remove("u1".into())]).unwrap();
+        let request = Json::parse(r#"{"activeForeignSegment":{"id":7}}"#).unwrap();
+        save_run(&mut base, vec![output(2, &request, None)]);
+        let selected = base.users[2].doc.get(atom!("activeForeignSegment")).and_then(Val::as_obj).unwrap();
+        assert_eq!(selected.get(atom!("user_id")).and_then(Val::as_str), Some("u2"));
+    }
+
     fn lines() -> impl Iterator<Item = Json> {
         CASES.lines().map(|l| expand(&Json::parse(l).unwrap()))
+    }
+
+    #[test]
+    fn potential_runners_include_temporary_skips() {
+        let users = Json::parse(
+            r#"[{"_id":"idle","active":0,"cpu":100},{"_id":"npc","active":1,"cpu":0},
+                {"_id":"run","active":1,"cpu":100},{"_id":"skip","active":1,"cpu":100,"skipTicksPenalty":2},
+                {"_id":"debt","active":1,"cpu":100,"cpuAvailable":-1}]"#,
+        )
+        .unwrap();
+        let mut w = world(users.as_array().unwrap(), &[], None);
+        assert_eq!(users_to_run(&w, 1).0.len(), 1);
+        assert_eq!(potential_runners(&w), 3);
+        w.index.presence[3] = Arc::default();
+        assert_eq!(potential_runners(&w), 2);
+        w.index.presence[2] = Arc::default();
+        assert_eq!(potential_runners(&w), 1);
     }
 
     /// TICK-GET-USERS over lokijs 1.5.9 `$ne`/`$gt` with every value kind a JSON doc can hold; the LPT job order

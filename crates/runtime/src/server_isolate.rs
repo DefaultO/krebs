@@ -13,6 +13,7 @@ pub trait CliHost: Send + Sync {
     /// A collection's docs as a JSON array (creation order), or None for an unknown collection.
     fn docs(&self, coll: &str) -> Option<String>;
     /// `[{op: 'insert', doc} | {op: 'replace', id, doc} | {op: 'remove', id}]` → the inserted docs (JSON array).
+    /// For users.power_creeps, removeWhere sends removals with removeWhere: true or an empty array
     fn write(&self, coll: &str, writes: &str) -> Result<String, String>;
     /// `storage.env[op](...args)` → the JSON result (None: undefined).
     fn env(&self, op: &str, args: &str) -> Result<Option<String>, String>;

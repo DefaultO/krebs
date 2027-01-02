@@ -26,6 +26,7 @@ pub enum Target<'a> {
     Id(&'a str),
 }
 
+#[derive(Clone)]
 enum Queued {
     Remove(Arc<str>),
     Inc(Arc<str>, Vec<Atom>, f64),
@@ -199,6 +200,12 @@ impl Bulk {
     fn pending_insert(&self, id: &str) -> Option<usize> {
         let n = array_index(id)?;
         self.inserts.iter().position(|(c, _)| *c == n)
+    }
+
+    /// Snapshot the writes a call to [`Self::execute`] would produce now, without consuming the buffer.
+    /// A `room_end` hook can inspect their order. Later changes to live objects can still affect execution
+    pub fn pending_ops(&self) -> Vec<DbOp> {
+        Self { queued: self.queued.clone(), updates: self.updates.clone(), inserts: self.inserts.clone(), ..*self }.execute()
     }
 
     /// bulk.js:121. Payloads are serialized now: queued ops in call order, then `$set`
@@ -452,11 +459,14 @@ mod tests {
         // An absent key's merge base is `{}`, so an array value lands as {"0": …} (vanilla
         // usePower reads effects with Object.values for this reason).
         // Later unrecorded mutations: the aliased store persists them, the fresh effects do not.
+        let before = b.pending_ops();
         let V::Obj(store_live) = creep.get(atom!("store")) else { panic!() };
         store_live.set(atom!("energy"), V::Num(1.0));
         let V::Obj(effects) = creep.get(atom!("effects")) else { panic!() };
         effects.set(atom!("1"), V::Num(9.0));
         assert_eq!(stringify(&V::Obj(creep.clone())), r#"{"_id":"c1","store":{"energy":1},"x":5,"effects":{"0":{"e":1},"1":9}}"#);
+        let [DbOp::Set(_, change)] = before.as_slice() else { panic!("{before:?}") };
+        assert_eq!(change.get(atom!("store")).and_then(Val::as_obj).unwrap().get(atom!("energy")), Some(&Val::Num(3.0)));
         apply(&mut store, b.execute());
         assert_eq!(json(&store.0[0]), r#"{"_id":"c1","store":{"energy":1},"x":5,"effects":{"0":{"e":1}}}"#);
     }
@@ -476,7 +486,9 @@ mod tests {
         b.update(Target::Id("2"), &v(r#"{"b":1}"#)).unwrap();
         assert_eq!(b.update(Target::Id("zz"), &v(r#"{"o":{}}"#)), Err(Crash("can not update an object diff property 'o' without object reference".into())));
         b.inc(Target::Id("zz"), &[atom!("n")], 2.0);
+        let pending = b.pending_ops();
         let ops = b.execute();
+        assert_eq!(pending, ops);
         let names: Vec<String> = ops.iter().map(|o| format!("{o:?}")).collect();
         assert_eq!(names.len(), 5, "{names:?}");
         assert!(matches!(&ops[0], DbOp::Inc(id, _, n) if id.as_str() == "zz" && *n == 2.0));

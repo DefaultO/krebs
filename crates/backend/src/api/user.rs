@@ -572,6 +572,7 @@ pub fn respawn_user(w: &mut World, u: UserIdx) -> Result<(), String> {
         obj_set(&mut d, "rooms", Val::Arr(vec![]));
         st.doc = Arc::new(d);
     });
+    engine::coll::rebuild_power_creep_index(w);
     Ok(())
 }
 

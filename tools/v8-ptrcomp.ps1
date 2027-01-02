@@ -45,29 +45,46 @@ if (-not (Test-Path $stamp) -or (Get-Content $stamp) -ne $patched) {
     New-Item -ItemType Directory $tmp | Out-Null
 
     # The V8 source tree vendor/v8 leaves out, from the crate Cargo.lock pinned before the patch.
-    Fetch 'https://static.crates.io/crates/v8/v8-152.2.0.crate' "$tmp\v8.crate"
-    Check 'v8-152.2.0.crate' (Get-FileHash -Algorithm SHA256 "$tmp\v8.crate").Hash.ToLower() 'a10fe1a92da5c32c7c7f838ce36c0ccfcfd5edf0865b58bdde820aa64cea9888'
+    Fetch 'https://static.crates.io/crates/v8/v8-158.1.0.crate' "$tmp\v8.crate"
+    Check 'v8-158.1.0.crate' (Get-FileHash -Algorithm SHA256 "$tmp\v8.crate").Hash.ToLower() '9d75077d9df3edb43e4826380649c15c228af8f3d4b4fa1f9565341e8bff6d0f'
     # -m: the crate's files are dated 2006, which would hide what an earlier patch changed from ninja
-    & $tar -xzmf "$tmp\v8.crate" -C $v8 --strip-components=1 v8-152.2.0/build v8-152.2.0/buildtools v8-152.2.0/third_party v8-152.2.0/tools v8-152.2.0/v8
+    & $tar -xzmf "$tmp\v8.crate" -C $v8 --strip-components=1 v8-158.1.0/build v8-158.1.0/buildtools v8-158.1.0/third_party v8-158.1.0/tools v8-158.1.0/v8
     if ($LASTEXITCODE) { throw 'tar failed: v8.crate' }
     git -C "$PSScriptRoot\.." apply --directory=vendor/v8 $patch
     if ($LASTEXITCODE) { throw 'git apply failed: v8-ptrcomp.patch' }
 
     # What crates.io left out of the crate, at the commits v8/DEPS pins. ICU's data is part of what players see (Intl).
-    Fetch 'https://chromium.googlesource.com/chromium/deps/icu.git/+/d578f2e8b7bd5938e21cfb6bf15c079e0aa5b738/common/icudtl.dat?format=TEXT' "$tmp\icudtl.b64"
+    Fetch 'https://chromium.googlesource.com/chromium/deps/icu.git/+/2a51536dfb3b448bdf3dae70c782ea2879c90904/common/icudtl.dat?format=TEXT' "$tmp\icudtl.b64"
     $icu = [Convert]::FromBase64String([IO.File]::ReadAllText("$tmp\icudtl.b64"))
-    Check 'icudtl.dat' (Sha256 $icu) '9f48c7f9c7c94d516a14870707e910ab94d75ae640ff6842c4af53276cd26ebe'
+    Check 'icudtl.dat' (Sha256 $icu) 'e1ed8f674bb8449731b79cae956042da59f9ecbd37c8d3f86586a22b4836e5b2'
     New-Item -ItemType Directory -Force "$v8\third_party\icu\common" | Out-Null
     [IO.File]::WriteAllBytes("$v8\third_party\icu\common\icudtl.dat", $icu)
 
     # Every nested Cargo package under chromium_crates_io (crates.io drops directories holding a Cargo.toml).
-    Fetch 'https://chromium.googlesource.com/chromium/src/third_party/rust/+archive/afbc96607d0e659715d803cc099607dd1737fc41/chromium_crates_io.tar.gz' "$tmp\crates.tar.gz"
+    Fetch 'https://chromium.googlesource.com/chromium/src/third_party/rust/+archive/12f0fa4c0128c109163f306262e5ec3c364c4bd8/chromium_crates_io.tar.gz' "$tmp\crates.tar.gz"
     New-Item -ItemType Directory "$tmp\chromium_crates_io" | Out-Null
     & $tar -xzf "$tmp\crates.tar.gz" -C "$tmp\chromium_crates_io"
     if ($LASTEXITCODE) { throw 'tar failed: chromium_crates_io' }
-    Check 'chromium_crates_io' (TreeDigest "$tmp\chromium_crates_io") '8506cf30d7d17af2224772cf10ed113d03211dfa842c13a4981842a9e7dc5408'
+    Check 'chromium_crates_io' (TreeDigest "$tmp\chromium_crates_io") '1e6b9cc5cc7bc9ce23537efb92564be302295eb148e75b2150dcce7706cb1a1e'
     if (Test-Path "$v8\third_party\rust\chromium_crates_io") { Remove-Item -Recurse -Force "$v8\third_party\rust\chromium_crates_io" }
     Move-Item "$tmp\chromium_crates_io" "$v8\third_party\rust\chromium_crates_io"
+
+    # The two parts of v8/tools this V8 builds with that the crate missed: it leaves that folder out and names the files it
+    # keeps one by one. They are the generator of object layouts and the check of V8's checked-in headers, at the commit
+    # of the V8 in the crate (v8-version.h). For the next version, `ninja -t inputs rusty_v8` lists what a build reads.
+    $v8src = 'https://chromium.googlesource.com/v8/v8/+'
+    $v8commit = '9b541eb94d20adaeba3724188b53943860de3ea3'
+    Fetch "${v8src}archive/$v8commit/tools/metagen.tar.gz" "$tmp\metagen.tar.gz"
+    New-Item -ItemType Directory "$tmp\metagen" | Out-Null
+    & $tar -xzf "$tmp\metagen.tar.gz" -C "$tmp\metagen"
+    if ($LASTEXITCODE) { throw 'tar failed: metagen' }
+    Check 'metagen' (TreeDigest "$tmp\metagen") '9c3f0462a712f8393c104c8a9438e4f5df752c5894013269d8385e3309604ad8'
+    if (Test-Path "$v8\v8\tools\metagen") { Remove-Item -Recurse -Force "$v8\v8\tools\metagen" }
+    Move-Item "$tmp\metagen" "$v8\v8\tools\metagen"
+    Fetch "$v8src/$v8commit/tools/compare-checked-in-headers.py?format=TEXT" "$tmp\compare.b64"
+    $compare = [Convert]::FromBase64String([IO.File]::ReadAllText("$tmp\compare.b64"))
+    Check 'compare-checked-in-headers.py' (Sha256 $compare) '86d6f6e901a5d5a85e288bd4cf1ea29b9b0bcd05c69c79d54e667b42df6934f8'
+    [IO.File]::WriteAllBytes("$v8\v8\tools\compare-checked-in-headers.py", $compare)
 
     Remove-Item -Recurse -Force $tmp
     Set-Content -Path $stamp -Value $patched -NoNewline
@@ -93,8 +110,8 @@ if ($env:GN_ARGS -notmatch 'v8_enable_builtins_profiling') {
 # them again.
 $target = [IO.Path]::GetFullPath($(if ($env:V8_PTRCOMP_TARGET) { $env:V8_PTRCOMP_TARGET } else { "$PSScriptRoot\..\target\ptrcomp" }))
 $counts = "$PSScriptRoot\v8-ptrcomp.profdata"
-$countsTag = 'v8-152.2.0-fast-2'  # the release that holds v8-ptrcomp.profdata.gz
-$countsSha = 'a7826c2a9fb5fa6cb7a9a900edfd04beb603aab68f063fb56a16cbc9f694d331'  # of the unpacked file
+$countsTag = 'v8-158.1.0-fast'  # the release that holds v8-ptrcomp.profdata.gz
+$countsSha = '5d226d5fb9471e27ffb50e5a52ee6c40aae3897b2e2593ae7dcb379d8a2abc62'  # of the unpacked file
 if ($env:GN_ARGS -match 'chrome_pgo_phase=1') {
     $rt = (Get-ChildItem "$target\release\clang\lib\clang\*\lib\windows\clang_rt.profile-x86_64.lib").DirectoryName
     $env:RUSTFLAGS = "$env:RUSTFLAGS -C link-arg=/LIBPATH:$rt"

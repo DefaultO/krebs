@@ -47,6 +47,8 @@ pub struct World {
     pub active: ActiveSet,
     /// INT-MANUAL, for the next P2: (room, user, object id, intents).
     pub manual_intents: Vec<(RoomIdx, UserIdx, Box<str>, Obj)>,
+    /// Stored runner commands in an offline fixture, consumed by the first P2
+    pub(crate) replay_rooms: BTreeMap<RoomIdx, crate::intents::RoomIntents>,
     /// users.intents; consumed by P5.
     pub global_intents: Vec<GlobalIntentsDoc>,
     pub index: WorldIndex,
@@ -886,7 +888,7 @@ fn market_slot(resource: &str) -> Option<usize> {
 /// lokijs 1.5 `sortHelper` (ltHelper/gtHelper, ascending) over stored values, as a total order: undefined/null,
 /// false, true, "", then values whose `Number()` is a number (by it, -0 = 0), then the rest by their string
 /// (UTF-16 units). Total, so `sort_by` cannot panic on odd data.
-fn loki_cmp(a: Option<&Val>, b: Option<&Val>) -> std::cmp::Ordering {
+pub(crate) fn loki_cmp(a: Option<&Val>, b: Option<&Val>) -> std::cmp::Ordering {
     use std::cmp::Ordering::Equal;
     if let (Some(Val::Num(x)), Some(Val::Num(y))) = (a, b) {
         return x.partial_cmp(y).unwrap_or(Equal); // every vanilla writer stores numbers
@@ -1027,32 +1029,13 @@ impl WorldIndex {
             }
             for (u, p) in next.presence.iter() {
                 self.grow(*u as usize + 1);
-                let m = Arc::make_mut(&mut self.presence[*u as usize]);
+                let m = &mut self.presence[*u as usize];
                 if m.get(&r) != Some(p) {
-                    m.insert(r, p.clone());
+                    Arc::make_mut(m).insert(r, p.clone());
                 }
             }
         }
-        if !Arc::ptr_eq(&prev.flags, &next.flags) {
-            let users = |f: &[Arc<Obj>]| -> BTreeSet<UserIdx> {
-                f.iter()
-                    .filter_map(|o| match o.get(crate::atom!("user")) {
-                        Some(Val::Str(s)) => Id::new(s).and_then(|id| user_ids.get(&id).copied()),
-                        _ => None,
-                    })
-                    .collect()
-            };
-            let (old, new) = (users(&prev.flags), users(&next.flags));
-            for u in old.difference(&new) {
-                if let Some(s) = self.flag_rooms.get_mut(*u as usize) {
-                    s.remove(&r);
-                }
-            }
-            for &u in &new {
-                self.grow(u as usize + 1);
-                self.flag_rooms[u as usize].insert(r);
-            }
-        }
+        self.update_flags(r, prev, next, user_ids);
         for (set, on) in [(&mut self.movers, next.has_movers), (&mut self.terminal_sends, next.has_terminal_send), (&mut self.power_creep_rooms, next.has_power_creeps)] {
             if on {
                 set.insert(r);
@@ -1062,6 +1045,31 @@ impl WorldIndex {
         }
         if self.room_cost_ns.len() <= r as usize {
             self.room_cost_ns.resize(r as usize + 1, 0);
+        }
+    }
+
+    /// The part of `update_room` that `flag_rooms` needs.
+    pub(crate) fn update_flags(&mut self, r: RoomIdx, prev: &RoomSnapshot, next: &RoomSnapshot, user_ids: &UserIds) {
+        if Arc::ptr_eq(&prev.flags, &next.flags) {
+            return;
+        }
+        let users = |f: &[Arc<Obj>]| -> BTreeSet<UserIdx> {
+            f.iter()
+                .filter_map(|o| match o.get(crate::atom!("user")) {
+                    Some(Val::Str(s)) => Id::new(s).and_then(|id| user_ids.get(&id).copied()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (old, new) = (users(&prev.flags), users(&next.flags));
+        for u in old.difference(&new) {
+            if let Some(s) = self.flag_rooms.get_mut(*u as usize) {
+                s.remove(&r);
+            }
+        }
+        for &u in &new {
+            self.grow(u as usize + 1);
+            self.flag_rooms[u as usize].insert(r);
         }
     }
 
@@ -1132,11 +1140,15 @@ impl World {
     /// vclock(0), and the derived maps rebuilt (`reindex`). Every field stays public for loaders to adjust
     /// (then `reindex` again if users or rooms changed).
     pub fn new(seed: u64, clock: VClock, compat: policy::Compat, meta: RoomsMeta, terrain: TerrainStore, rooms: Vec<Arc<RoomSnapshot>>, users: Vec<Arc<UserState>>) -> World {
+        Self::new_at(0, seed, clock, compat, meta, terrain, rooms, users)
+    }
+
+    pub(crate) fn new_at(time: u64, seed: u64, clock: VClock, compat: policy::Compat, meta: RoomsMeta, terrain: TerrainStore, rooms: Vec<Arc<RoomSnapshot>>, users: Vec<Arc<UserState>>) -> World {
         let docs = rooms.iter().flat_map(|r| r.objects.iter()).chain(users.iter().flat_map(|u| u.power_creeps.iter()));
         let next_seq = docs.map(|d| d.seq + 1).chain(users.iter().map(|u| u.seq + 1)).max().unwrap_or(1);
-        let access = AccessSnapshot::build(&meta, &rooms, clock.at(0), 0);
+        let access = AccessSnapshot::build(&meta, &rooms, clock.at(time), 0);
         let mut w = World {
-            time: 0,
+            time,
             seed,
             clock,
             ids: ids::IdGen::new(seed, compat.profile),
@@ -1153,6 +1165,7 @@ impl World {
             env: Arc::new(EnvState::default()),
             active: ActiveSet::default(),
             manual_intents: Vec::new(),
+            replay_rooms: BTreeMap::new(),
             global_intents: Vec::new(),
             index: WorldIndex::default(),
             next_seq,
@@ -1184,6 +1197,7 @@ impl World {
             env: self.env.clone(),
             active: ActiveSet::default(),
             manual_intents: Vec::new(),
+            replay_rooms: BTreeMap::new(),
             global_intents: Vec::new(),
             index: WorldIndex::default(),
             ids: self.ids.clone(),
@@ -1198,7 +1212,12 @@ impl World {
 
     /// Rebuilds `user_ids`, `usernames` (`usernameLower`) and `index` from rooms and users.
     pub fn reindex(&mut self) {
-        self.user_ids = Arc::new(self.users.iter().enumerate().map(|(i, u)| (u.id, i as UserIdx)).collect());
+        let mut ids: UserIds = self.users.iter().enumerate().map(|(i, u)| (u.id, i as UserIdx)).collect();
+        // Removed slots keep their UserIdx but cannot own indexed objects or flags, even after a fork
+        for user in self.users.iter().filter(|u| crate::loki::is_removed_user(u)) {
+            ids.remove(&user.id);
+        }
+        self.user_ids = Arc::new(ids);
         self.usernames = Arc::new(
             self.users
                 .iter()

@@ -1,6 +1,5 @@
 // Odd tick: flip the enumerable bit of a builtin as the loop's last act, value unchanged, nothing added.
-// Even tick starts with it on (pristine() compares value/get/set only) and ends in the segment-id error on every engine,
-// so that tick's measurement is kept in the global and printed on the next odd tick.
+// Even ticks see the inherited property during setup. Keep the measurement for the next odd tick's log
 var f=Object.prototype.toLocaleString, room0, kept='';
 function flip(on){ Object.defineProperty(Object.prototype,'toLocaleString',{enumerable:on}); }
 module.exports.loop=function(){

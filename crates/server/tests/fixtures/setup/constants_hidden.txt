@@ -1,0 +1,12 @@
+1 let 101 const 105 function 3000 "creep" creep tough tough
+2 let+ 101 const 105 function 3000 "creep" creep tough tough
+3 let++ 101 const 105 function 3000 "creep" creep tough tough
+4 let+++ 101 const 105 function 3000 "creep" creep tough tough
+5 let++++ 101 const 105 function 3000 "creep" creep tough tough
+6 let+++++ 101 const 105 function 3000 {"late":1} creep late tough
+7 let++++++ 101 const 105 function 3000 {"late":1} creep late tough
+8 let+++++++ 101 const 105 function 3000 {"late":1} creep late tough
+9 let++++++++ 101 const 105 function 3000 {"late":1} creep late tough
+10 let+++++++++ 101 const 105 function 3000 {"late":1} creep late tough
+11 let++++++++++ 101 const 105 function 3000 {"late":1} creep late tough
+12 let+++++++++++ 101 const 105 function 3000 {"late":1} creep late tough

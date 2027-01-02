@@ -17,6 +17,7 @@
         objectCreate = Object.create,
         jsonStringify = JSON.stringify,
         jsonParse = JSON.parse,
+        hasOwn = Function.call.bind(Object.prototype.hasOwnProperty),
         copyConstants;
 
     // chitin, match only (runner.setupList, ARCHITECTURE.md "What differs in a match"): what the object list path below
@@ -50,6 +51,48 @@
     // than this work"), so makeGameObject reads each entry once where vanilla reads it again (and writes back what
     // it read); the raw docs' room/x/y are own data properties. All else a player can observe is unchanged: each
     // constructor, `.id`/`.name` read, find predicate (getters), `instanceof` and `push` call, in vanilla's order.
+
+    // chitin: see copyConstants in makeGame. Since 15.8 V8 misses its inline cache on a write through the global object
+    // (`g["A"] = 1`) whenever the global object has changed otherwise, and it has every tick (`Memory`, the classes): 420
+    // misses a tick, 0.1 ms for every bot. It does not for a plain `A = 1`, which is the same [[Set]] in a sloppy
+    // function, unless a script has a `let`, `const` or `class` A at its top level. Only a module that closes the function
+    // around it can declare one. So as long as no module has run since the last look, the plain writes are used. After
+    // one has, a tick writes through the global object and looks again: a script `var A, B, ...` is a SyntaxError if one
+    // of the names is taken that way, and otherwise does nothing, as they are all properties already.
+    function makeCopyConstants(globals) {
+        var constantsJson = jsonStringify(C), parsed = jsonParse(constantsJson), keys = Object.keys(parsed);
+        if (constantsJson.indexOf('"__proto__"') !== -1) {
+            return function (g) { _.extend(g, jsonParse(constantsJson)); };
+        }
+        function run(code) {
+            return driver.natives.compileAndRun(code, 'constants', undefined, 'sandbox');
+        }
+        function compile(plain) {
+            return run('(function (g) {\n' + keys.map(function (k) {
+                return (plain[k] ? k : 'g[' + jsonStringify(k) + ']') + ' = ' + jsonStringify(parsed[k]) + ';\n';
+            }).join('') + '})');
+        }
+        var plain = objectCreate(null), names = keys.filter(function (k) {
+            return plain[k] = /^[A-Z][A-Z0-9_]*$/.test(k);
+        });
+        var write = compile(objectCreate(null)), writePlain = compile(plain), declare = 'var ' + names.join(', ') + ';';
+        var usable = names.length > 0 && run('this') === globals, looked = -1;
+        return function (g) {
+            if (looked === driver.scriptsRun()) {
+                writePlain(g);
+                return;
+            }
+            write(g);
+            if (!usable) return;
+            for (var i = 0; i < names.length; i++) {
+                if (!hasOwn(g, names[i])) return;
+            }
+            try {
+                run(declare);
+                looked = driver.scriptsRun();
+            } catch (e) {}
+        };
+    }
 
     // vanilla: game.js:30
     function addObjectToFindCache(register, type, objectInstance, objectRaw) {
@@ -753,14 +796,7 @@
         // startup, so its JSON is the same every tick: compiled once per VM into one assignment per key, each of an
         // object literal, which V8 copies from its boilerplate instead of parsing the text and looping in lodash.
         // Same keys, order, values and [[Set]]s; a "__proto__" key is the one place a literal differs from JSON.parse.
-        if (!copyConstants) {
-            var constantsJson = jsonStringify(C), parsed = jsonParse(constantsJson);
-            copyConstants = constantsJson.indexOf('"__proto__"') === -1 ?
-                driver.natives.compileAndRun('(function (g) {\n' + Object.keys(parsed).map(function (k) {
-                    return 'g[' + jsonStringify(k) + '] = ' + jsonStringify(parsed[k]) + ';\n';
-                }).join('') + '})', 'constants', undefined, 'sandbox') :
-                function (g) { _.extend(g, jsonParse(constantsJson)); };
-        }
+        if (!copyConstants) copyConstants = makeCopyConstants(globals);
         copyConstants(globals);
 
         return game;

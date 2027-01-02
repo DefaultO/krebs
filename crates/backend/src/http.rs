@@ -790,17 +790,29 @@ mod tests {
     fn a_slow_upload_gets_time_for_what_it_may_send() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let timeout = Duration::from_secs(1);
+        let len = ANON_BODY + 8;
+        let (started, ready) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            serve_connection(stream, Duration::from_millis(300), &|_| MAX_BODY, &|_| Response::ok(Json::Null), &|_, stream, _| Some(stream), &|| false);
+            let limit = |_: &Request| {
+                started.send(()).unwrap();
+                MAX_BODY
+            };
+            let handle = |req: &Request| {
+                assert_eq!(req.body.len(), len);
+                Response::ok(Json::Null)
+            };
+            serve_connection(stream, timeout, &limit, &handle, &|_, stream, _| Some(stream), &|| false);
         });
         let mut client = TcpStream::connect(addr).unwrap();
-        let len = ANON_BODY + 8;
+        client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         client.write_all(format!("POST / HTTP/1.1\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n").as_bytes()).unwrap();
         client.write_all(&vec![b'x'; ANON_BODY]).unwrap();
-        // the last bytes come after the 300 ms a request with a small body would get
+        // Start the slow tail after the server starts its deadline. Each gap stays well below the idle timeout
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
         for _ in 0..8 {
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(timeout / 3);
             client.write_all(b"x").unwrap();
         }
         let mut reply = String::new();

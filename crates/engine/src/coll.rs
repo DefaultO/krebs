@@ -47,7 +47,7 @@ fn ensure_id(w: &mut World, o: &mut Obj) -> Id {
     }
 }
 
-fn user_of(w: &World, o: &Obj) -> Option<UserIdx> {
+pub(crate) fn user_of(w: &World, o: &Obj) -> Option<UserIdx> {
     str_of(o, "user").and_then(Id::new).and_then(|id| w.user_ids.get(&id).copied()).filter(|&u| !is_removed_user(&w.users[u as usize]))
 }
 
@@ -57,57 +57,81 @@ fn clone_user(u: &UserState) -> UserState {
 
 /// Applies `writes` to collection `coll`; returns the inserted docs (with `_id`), as Loki's insert does.
 pub fn write(w: &mut World, coll: &str, writes: Vec<Write>) -> Result<Vec<Obj>, String> {
-    let mut inserted = Vec::new();
-    let mut ops = Vec::new();
+    let mut ops = Vec::with_capacity(writes.len());
     for wr in writes {
         ops.push(match wr {
-            Write::Replace(id, doc) => DbOp::Replace(Id::new(&id).ok_or("bad _id")?, doc),
-            Write::Remove(id) => DbOp::Remove(Id::new(&id).ok_or("bad _id")?),
-            Write::Insert(mut doc) => {
-                ensure_id(w, &mut doc);
-                inserted.push(doc.clone());
-                DbOp::Insert(doc)
+            Write::Replace(id, doc) => {
+                // Validate executable commands before reserving ids or applying any part of the batch
+                if coll == "users.console" {
+                    if str_of(&doc, "_id") != Some(id.as_ref()) {
+                        return Err("users.console: cannot change _id".into());
+                    }
+                    if user_of(w, &doc).is_none() {
+                        return Err("users.console: no live recipient".into());
+                    }
+                }
+                DbOp::Replace(Id::new(&id).ok_or("bad _id")?, doc)
             }
+            Write::Remove(id) => DbOp::Remove(Id::new(&id).ok_or("bad _id")?),
+            Write::Insert(doc) => DbOp::Insert(doc),
         });
     }
-    let read_only = |c: &str| Err(format!("collection {c} is read-only in Krebs"));
     let mut g = Ops::default();
-    match coll {
+    let target = match coll {
         "rooms.objects" => {
             if let Some(DbOp::Insert(d)) = ops.iter().find(|op| matches!(op, DbOp::Insert(d) if str_of(d, "room").and_then(|n| exact_room(w, n)).is_none())) {
                 return Err(format!("rooms.objects: no room {:?}", str_of(d, "room").unwrap_or("undefined")));
             }
-            g.objects = ops;
+            Some(&mut g.objects)
         }
         "rooms" => {
             if ops.iter().any(|op| !matches!(op, DbOp::Replace(..))) {
                 return Err("rooms are created and removed with map.generateRoom / map.removeRoom".into());
             }
-            g.rooms = ops;
             // a status or openTime may have changed: TICK-ACCESSIBLE recomputes at its next run
             env_mut(w).status_dirty = true;
+            Some(&mut g.rooms)
         }
-        "market.orders" => g.market_orders = ops,
-        "market.stats" => g.market_stats = ops,
-        "transactions" => g.transactions = ops,
-        "users.money" => g.users_money = ops,
-        "users.resources" => g.users_resources = ops,
-        "users.power_creeps" => g.users_power_creeps = ops,
-        "users" => {
-            users(w, ops);
-            return Ok(inserted);
+        "market.orders" => Some(&mut g.market_orders),
+        "market.stats" => Some(&mut g.market_stats),
+        "transactions" => Some(&mut g.transactions),
+        "users.money" => Some(&mut g.users_money),
+        "users.resources" => Some(&mut g.users_resources),
+        "users.power_creeps" => Some(&mut g.users_power_creeps),
+        "users" | "users.code" | "users.console" | "users.notifications" | "users.messages" | "rooms.flags" => None,
+        _ => return Err(format!("collection {coll} is read-only in Krebs")),
+    };
+
+    // A copied document can carry the very next id of a world with the same seed.
+    // Reserve accepted ids before generating any, even when the copied row comes last
+    for op in &ops {
+        let DbOp::Insert(doc) = op else { continue };
+        let Some(id) = id_of(doc) else { continue };
+        match coll {
+            "users" if w.user_ids.contains_key(&id) => continue,
+            "users.code" | "users.console" | "users.notifications" | "users.messages" if user_of(w, doc).is_none() => continue,
+            "users.power_creeps" if str_of(doc, "user").and_then(Id::new).and_then(|id| w.user_ids.get(&id)).is_none() => continue,
+            "rooms.flags" if str_of(doc, "room").and_then(|n| exact_room(w, n)).is_none() => continue,
+            _ => w.ids.mark_imported(id),
         }
-        "users.code" | "users.console" | "users.notifications" | "users.messages" => {
-            per_user(w, coll, ops);
-            return Ok(inserted);
-        }
-        "rooms.flags" => {
-            flags(w, ops);
-            return Ok(inserted);
-        }
-        _ => return read_only(coll),
     }
-    apply(w, g);
+    let mut inserted = Vec::new();
+    for op in &mut ops {
+        if let DbOp::Insert(doc) = op {
+            ensure_id(w, doc);
+            inserted.push(doc.clone());
+        }
+    }
+    if let Some(dest) = target {
+        *dest = ops;
+        apply(w, g);
+    } else {
+        match coll {
+            "users" => users(w, ops),
+            "rooms.flags" => flags(w, ops),
+            _ => per_user(w, coll, ops),
+        }
+    }
     Ok(inserted)
 }
 
@@ -173,15 +197,7 @@ fn users(w: &mut World, ops: Vec<DbOp>) {
             _ => {}
         }
     }
-    // ids and usernames (a removed user leaves both maps)
     w.reindex();
-    let removed: Vec<Id> = w.users.iter().filter(|u| is_removed_user(u)).map(|u| u.id).collect();
-    if !removed.is_empty() {
-        let ids = Arc::make_mut(&mut w.user_ids);
-        for id in &removed {
-            ids.remove(id);
-        }
-    }
 }
 
 /// users.code / users.console / users.notifications / users.messages: per-user lists, found by `_id` (replace,
@@ -206,15 +222,28 @@ fn per_user(w: &mut World, coll: &str, ops: Vec<DbOp>) {
         _ => s.inbox = Arc::new(Inbox { notifications: s.inbox.notifications.clone(), messages: docs }),
     };
     let find = |w: &World, id: &Id| -> Option<(usize, usize)> {
-        w.users.iter().enumerate().find_map(|(u, s)| list(s).iter().position(|d| id_of(d).as_ref() == Some(id)).map(|i| (u, i)))
+        w.users.iter().enumerate().filter(|(_, s)| coll != "users.console" || !is_removed_user(s)).find_map(|(u, s)| {
+            list(s).iter().position(|d| id_of(d).as_ref() == Some(id)).map(|i| (u, i))
+        })
     };
     for op in ops {
         let (u, docs) = match op {
             DbOp::Replace(id, doc) => {
                 let Some((u, i)) = find(w, &id) else { continue };
                 let mut docs = list(&w.users[u]);
-                docs[i] = Arc::new(doc);
-                (u, docs)
+                let dest = if coll == "users.console" { user_of(w, &doc).expect("validated console recipient") as usize } else { u };
+                if dest == u {
+                    docs[i] = Arc::new(doc);
+                } else {
+                    // The runner consumes the recipient's queue directly, without checking doc.user
+                    docs.remove(i);
+                    let mut from = clone_user(&w.users[u]);
+                    set(&mut from, docs);
+                    w.users[u] = Arc::new(from);
+                    docs = list(&w.users[dest]);
+                    docs.insert(0, Arc::new(doc));
+                }
+                (dest, docs)
             }
             DbOp::Remove(id) => {
                 let Some((u, i)) = find(w, &id) else { continue };
@@ -242,17 +271,21 @@ fn per_user(w: &mut World, coll: &str, ops: Vec<DbOp>) {
 
 /// rooms.flags: per-room lists, the room from the doc's `room` (a replace may move a doc).
 fn flags(w: &mut World, ops: Vec<DbOp>) {
-    let find = |w: &World, id: &Id| -> Option<(usize, usize)> {
-        w.rooms.iter().enumerate().find_map(|(r, s)| s.flags.iter().position(|d| id_of(d).as_ref() == Some(id)).map(|i| (r, i)))
-    };
     let mut drafts: std::collections::BTreeMap<usize, Vec<Arc<Obj>>> = std::collections::BTreeMap::new();
     for op in ops {
+        // Earlier writes in this batch can move a flag or shift its position within a room
+        let find = |id: &Id| {
+            w.rooms.iter().enumerate().find_map(|(r, s)| {
+                let flags = drafts.get(&r).map_or(s.flags.as_ref(), Vec::as_slice);
+                flags.iter().position(|d| id_of(d).as_ref() == Some(id)).map(|i| (r, i))
+            })
+        };
         let draft = |drafts: &mut std::collections::BTreeMap<usize, Vec<Arc<Obj>>>, w: &World, r: usize| -> Vec<Arc<Obj>> {
             drafts.remove(&r).unwrap_or_else(|| w.rooms[r].flags.to_vec())
         };
         match op {
             DbOp::Replace(id, doc) => {
-                let Some((r, i)) = find(w, &id) else { continue };
+                let Some((r, i)) = find(&id) else { continue };
                 let mut docs = draft(&mut drafts, w, r);
                 let dest = str_of(&doc, "room").and_then(|n| exact_room(w, n)).map(|d| d as usize).unwrap_or(r);
                 if dest == r {
@@ -267,7 +300,7 @@ fn flags(w: &mut World, ops: Vec<DbOp>) {
                 }
             }
             DbOp::Remove(id) => {
-                let Some((r, i)) = find(w, &id) else { continue };
+                let Some((r, i)) = find(&id) else { continue };
                 let mut docs = draft(&mut drafts, w, r);
                 docs.remove(i);
                 drafts.insert(r, docs);
@@ -286,6 +319,17 @@ fn flags(w: &mut World, ops: Vec<DbOp>) {
         let prev = &w.rooms[r];
         let next = RoomSnapshot::from_docs(prev.info.clone(), prev.objects.to_vec(), docs.into(), prev.event_log.clone(), prev.map_view.clone(), prev.processed_at, &user_ids);
         w.set_room(r as u32, Arc::new(next));
+    }
+}
+
+/// Loki removeWhere rebuilds the whole user index, even when no power creep matches
+pub fn rebuild_power_creep_index(w: &mut World) {
+    for user in &mut w.users {
+        if !user.power_creeps.is_sorted_by_key(|d| d.seq) {
+            let mut next = clone_user(user);
+            Arc::make_mut(&mut next.power_creeps).sort_by_key(|d| d.seq);
+            *user = Arc::new(next);
+        }
     }
 }
 
