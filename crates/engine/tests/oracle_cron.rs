@@ -33,6 +33,26 @@ fn only_engine_mirrors_gate_cases() {
 }
 
 #[test]
+fn npc_orders_visit_null_owners_before_missing_owners() {
+    use util::json::Json;
+
+    let input = r#"{"kind":"cron","job":"recreateNpcOrders","worldSeed":"0x1","clock":{"baseMs":0,"baseTick":0,"nominalTickMs":1000},"gameTime":5,
+        "db":{"rooms":[{"_id":"W5N5","status":"normal"},{"_id":"W15N5","status":"normal"},
+                       {"_id":"W25N5","status":"normal"},{"_id":"W35N5","status":"normal"}],
+              "rooms.objects":[{"_id":"a","room":"W25N5","type":"terminal"},
+                               {"_id":"b","room":"W35N5","type":"terminal","user":null},
+                               {"_id":"c","room":"W5N5","type":"terminal"},
+                               {"_id":"d","room":"W15N5","type":"terminal","user":null}],
+              "market.orders":[]}}"#;
+    let outcome = CronScenario::from_json(&Json::parse(input).unwrap()).unwrap().run().unwrap();
+    let orders = outcome.get("market.orders").unwrap().as_array().unwrap();
+    // Each terminal creates at least one order, possibly two more
+    let mut rooms: Vec<_> = orders.iter().map(|o| o.get("roomName").unwrap().as_str().unwrap()).collect();
+    rooms.dedup();
+    assert_eq!(rooms, ["W35N5", "W15N5", "W25N5", "W5N5"]);
+}
+
+#[test]
 fn cron_oracle() {
     check_all("cron", replay);
 }
