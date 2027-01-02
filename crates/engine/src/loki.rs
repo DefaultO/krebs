@@ -388,6 +388,8 @@ pub fn import(text: &str, opts: &ImportOpts) -> Result<(World, ImportReport), St
     build(&db, None, opts)
 }
 
+/// Replay queued commands, including creep energy transfers to an owned spawn, extension or tower in the same room
+///
 /// Load a trusted offline fixture taken before runners submit their intents.
 /// Treat queued `users.intents` as API submissions. Within each user they precede the runner in file order.
 /// The next global stage consumes them. Saving or exporting before that stage loses the queue.
@@ -457,12 +459,28 @@ fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
             let commands = value.as_obj().filter(|o| o.len() == 1).ok_or("expected one command")?;
             match kind {
                 "creep" => {
-                    let movement = commands.get(key("move")).and_then(Val::as_obj).ok_or("expected a move")?;
-                    // A sanitized move(direction) stores the missing target as the string "undefined"
-                    if movement.len() != 2 || str_of(movement, "id") != Some("undefined")
-                        || !num_of(movement, "direction").is_some_and(|n| (1.0..=8.0).contains(&n) && n.fract() == 0.0)
-                    {
-                        return Err("expected a stored directional move");
+                    if let Some(transfer) = commands.get(key("transfer")) {
+                        let transfer = transfer.as_obj().filter(|o| o.len() == 3).ok_or("expected a stored energy transfer")?;
+                        let target = str_of(transfer, "id").and_then(local_object).filter(|(_, owner)| *owner == Some(user));
+                        let limit = match target {
+                            Some(("spawn", _)) => C::SPAWN_ENERGY_CAPACITY,
+                            Some(("extension", _)) => C::EXTENSION_ENERGY_CAPACITY.into_iter().max().unwrap(),
+                            Some(("tower", _)) => C::TOWER_CAPACITY,
+                            _ => return Err("expected an owned spawn, extension or tower"),
+                        };
+                        if str_of(transfer, "resourceType") != Some("energy")
+                            || !num_of(transfer, "amount").is_some_and(|n| (1.0..=limit as f64).contains(&n) && n.fract() == 0.0)
+                        {
+                            return Err("expected a stored energy transfer");
+                        }
+                    } else {
+                        let movement = commands.get(key("move")).and_then(Val::as_obj).ok_or("expected a move")?;
+                        // A sanitized move(direction) stores the missing target as the string "undefined"
+                        if movement.len() != 2 || str_of(movement, "id") != Some("undefined")
+                            || !num_of(movement, "direction").is_some_and(|n| (1.0..=8.0).contains(&n) && n.fract() == 0.0)
+                        {
+                            return Err("expected a stored directional move");
+                        }
                     }
                 }
                 "tower" => {

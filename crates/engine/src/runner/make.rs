@@ -849,6 +849,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn replay_energy_transfers_compete_in_stored_order() {
+        use crate::loki::{import, import_for_replay, ImportOpts};
+        use crate::processor::{install, process_room, TickCtx};
+
+        let opts = ImportOpts { seed: 7, profile: Profile::Private, now_ms: 1000, nominal_tick_ms: 1000 };
+        let db = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":11,"activeRooms":["W1N1"]}}]},
+            {"name":"users","data":[{"_id":"u"},{"_id":"v"}]},
+            {"name":"rooms","data":[{"_id":"W1N1","status":"normal"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[
+                {"_id":"a","type":"creep","user":"u","room":"W1N1","name":"A","x":10,"y":11,"ageTime":200,
+                 "hits":200,"hitsMax":200,"body":[{"type":"carry","hits":100},{"type":"move","hits":100}],"storeCapacity":50,"store":{"energy":5}},
+                {"_id":"b","type":"creep","user":"u","room":"W1N1","name":"B","x":12,"y":11,"ageTime":200,
+                 "hits":200,"hitsMax":200,"body":[{"type":"carry","hits":100},{"type":"move","hits":100}],"storeCapacity":50,"store":{"energy":5}},
+                {"_id":"e","type":"extension","user":"u","room":"W1N1","x":11,"y":10,"hits":1000,"hitsMax":1000,
+                 "storeCapacityResource":{"energy":50},"store":{"energy":45}},
+                 {"_id":"ctrl","type":"controller","room":"W1N1","x":20,"y":20,"user":"u","level":4,"downgradeTime":20000}]},
+            {"name":"rooms.intents","data":[{"room":"W1N1","users":{"u":{"objects":{
+                "b":{"transfer":{"id":"e","amount":3,"resourceType":"energy"}},
+                "a":{"transfer":{"id":"e","amount":5,"resourceType":"energy"}}
+            }}}}]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let (mut normal, report) = import(&db, &opts).unwrap();
+        assert_eq!(report.pending_intents, 1);
+        assert!(save_run(&mut normal, vec![]).buckets.is_empty());
+
+        // B acts first, leaving only two units of free space for A
+        let mut w = import_for_replay(&db, &opts).unwrap();
+        let bucket = save_run(&mut w, vec![]).buckets.remove(&0).unwrap();
+        let ctx = TickCtx {
+            time: w.time, vnow: w.clock.at(w.time), seed: w.seed, compat: &w.compat, config: &w.config,
+            meta: &w.meta, terrain: &w.terrain, access: &w.access, users: &w.users, user_ids: &w.user_ids,
+            hooks: &Default::default(), order_override: None,
+        };
+        let result = process_room(&ctx, 0, &w.rooms[0], bucket);
+        assert_eq!(result.crashed, None);
+        install(&mut w, vec![result]);
+        let docs = &w.rooms[0].objects;
+        let energy = |i: usize| docs[i].obj.get(atom!("store")).and_then(Val::as_obj).unwrap().get(atom!("energy")).and_then(Val::as_f64);
+        assert_eq!([energy(0), energy(1), energy(2)], [Some(3.0), Some(2.0), Some(50.0)]);
+        assert!(save_run(&mut w, vec![]).buckets.is_empty());
+
+        for bad in [
+            db.replace(r#""id":"e""#, r#""id":"a""#),
+            db.replace(r#""type":"extension","user":"u""#, r#""type":"extension","user":"v""#),
+            db.replace(r#""resourceType":"energy""#, r#""resourceType":"H""#),
+            db.replace(r#""amount":3"#, r#""amount":"3""#),
+            db.replace(r#""amount":3"#, r#""amount":0"#),
+            db.replace(r#""amount":3"#, r#""amount":1.5"#),
+            db.replace(r#""amount":3"#, r#""amount":201"#),
+            db.replace(r#""amount":3"#, r#""amount":3,"x":1"#),
+        ] {
+            assert_ne!(bad, db);
+            assert!(import_for_replay(&bad, &opts).is_err_and(|e| e.starts_with("rooms.intents[0]:")));
+        }
+    }
+
     /// Undoes gen.js's `{"$repeat": [char, n]}` compaction.
     fn expand(j: &Json) -> Json {
         match j {
