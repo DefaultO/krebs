@@ -139,6 +139,7 @@ pub struct TerrainStore {
     walled: Vec<bool>,
     ring: std::collections::HashSet<Box<str>>,
     blob_entries: Option<usize>,
+    pub(crate) room_only_replay: bool,
 }
 
 /// A terrain blob entry of 2500 × '1'.
@@ -155,7 +156,16 @@ impl TerrainStore {
             walled: Vec::new(),
             ring: Default::default(),
             blob_entries: None,
+            room_only_replay: false,
         }
+    }
+
+    /// Retain only the real rooms of a verified unpadded replay
+    pub(crate) fn use_room_terrain(&mut self) {
+        self.walled.clear();
+        self.ring.clear();
+        self.blob_entries = None;
+        self.room_only_replay = true;
     }
 
     /// The runtime's terrain blob as `updateTerrainData` (backend/lib/cli/map.js:661-695, TERRAIN-WORLD-BLOB)
@@ -181,6 +191,7 @@ impl TerrainStore {
         }
         self.raw = (0..self.packed.len()).map(|_| OnceLock::new()).collect();
         self.exits = (0..self.packed.len()).map(|_| OnceLock::new()).collect();
+        self.room_only_replay = false;
         self.blob_entries = Some(live.len() + ring.len());
         self.ring = ring;
     }
