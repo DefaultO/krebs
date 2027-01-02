@@ -42,11 +42,15 @@ exports.system = require('@screeps/common/lib/system');
 
 // vanilla: runtime-driver.js:13 - `Buffer.from(base64, 'base64')`. chitin modules may arrive already decoded
 // (Uint8Array); either way the result is a fresh buffer with the internal Buffer prototype.
+const binaryPrototype = Object.create(Uint8Array.prototype);
+// buffer@4.9 slice returns another view on the module's bytes and coerces bounds to signed 32-bit integers
+binaryPrototype.slice = function slice(start, end) {
+    const view = this.subarray(~~start, end === undefined ? this.length : ~~end);
+    return Object.setPrototypeOf(view, binaryPrototype);
+};
 exports.bufferFromBase64 = (base64) => {
-    if(typeof base64 === 'string') {
-        return natives.base64ToBuffer(base64);
-    }
-    return Object.setPrototypeOf(new Uint8Array(base64), Object.getPrototypeOf(natives.base64ToBuffer('')));
+    const bytes = typeof base64 === 'string' ? natives.base64ToBuffer(base64) : new Uint8Array(base64);
+    return Object.setPrototypeOf(bytes, binaryPrototype);
 };
 
 // vanilla: runtime-driver.js:17

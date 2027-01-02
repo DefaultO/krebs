@@ -190,6 +190,24 @@ fn assert_same(off: &[String], on: &[String]) {
     assert_eq!(off.len(), on.len());
 }
 
+#[test]
+fn binary_module_slices_share_the_cached_bytes() {
+    let dir = Dir::new("binary-slice");
+    let bot = r#"module.exports.loop = function () {
+        const bytes = require('lib.data');
+        const copy = new Uint8Array(bytes.buffer).slice(2, 3);
+        const view = bytes.slice(1, -1).slice(1, 2);
+        view[0]++;
+        console.log('probe', view.buffer === bytes.buffer, view.byteOffset, bytes[2], copy[0]);
+    };"#;
+    std::fs::write(dir.0.join("main.js"), bot).unwrap();
+    std::fs::write(dir.0.join("lib.data.wasm"), b"\0asm\x01\0\0\0").unwrap();
+    for on in [false, true] {
+        let lines = bench(&dir.0, on, 2, &["--bots", "1", "--world", "2x2", "--bot", "."]);
+        assert_eq!(lines, ["true 2 116 115", "true 2 117 116"]);
+    }
+}
+
 const DUMP: &str = include_str!("fixtures/setup/dump_all.js");
 
 #[test]
