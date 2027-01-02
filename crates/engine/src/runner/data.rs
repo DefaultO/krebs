@@ -390,22 +390,39 @@ fn to_uint8(n: f64) -> u8 {
 /// a trailing partial byte is dropped. Node's own Buffer stops at the first `=` instead. The `base64ToBuffer`
 /// native decodes the same way.
 pub fn buffer_from_base64(s: &str) -> Vec<u8> {
+    const TABLE: [u8; 256] = {
+        let mut table = [u8::MAX; 256];
+        let mut i = 0;
+        while i < table.len() {
+            let c = i as u8;
+            table[i] = match c {
+                b'A'..=b'Z' => c - b'A',
+                b'a'..=b'z' => c - b'a' + 26,
+                b'0'..=b'9' => c - b'0' + 52,
+                b'+' | b'-' => 62,
+                b'/' | b'_' => 63,
+                _ => u8::MAX,
+            };
+            i += 1;
+        }
+        table
+    };
     let (mut out, mut acc, mut bits) = (Vec::with_capacity(s.len() * 3 / 4), 0u32, 0);
     for c in s.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => continue,
-        };
+        let v = TABLE[c as usize];
+        if v == u8::MAX {
+            continue;
+        }
         acc = acc << 6 | v as u32;
         bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
+        if bits == 24 {
+            out.extend_from_slice(&[(acc >> 16) as u8, (acc >> 8) as u8, acc as u8]);
+            bits = 0;
         }
+    }
+    while bits >= 8 {
+        bits -= 8;
+        out.push((acc >> bits) as u8);
     }
     out
 }
@@ -679,6 +696,8 @@ mod tests {
             ("!!QUJD", b"ABC"),
             ("QUJDRA=", b"ABCD"),
             ("QUJDR", b"ABC"),
+            ("QU\u{141}JD=REU", b"ABCDE"),
+            ("AGFzbQEAAAA=", b"\0asm\x01\0\0\0"),
         ] {
             assert_eq!(buffer_from_base64(s), want, "{s:?}");
         }
