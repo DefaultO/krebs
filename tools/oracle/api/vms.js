@@ -210,7 +210,7 @@ class OurVM {
                 const o = own(W.oracleData(w).market.orders.all, id);
                 return o === undefined ? undefined : JSON.stringify(o);
             },
-            marketHistory: (rt) => JSON.stringify(own(W.oracleData(w).market.history, rt) || []),
+            marketHistory: (rt) => JSON.stringify(own(W.oracleData(w).market.history, rt) || {}),
             now: () => W.now(w),
             base64ToBuffer(b64) {
                 bufferProto = bufferProto || G.Object.create(G.Uint8Array.prototype);
