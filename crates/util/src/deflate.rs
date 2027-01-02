@@ -443,6 +443,9 @@ fn codes(bits: &mut Bits, out: &mut Vec<u8>, lit: &Huffman, dist: &Huffman, max_
         let start = out.len() - d;
         if d >= len {
             out.extend_from_within(start..start + len);
+        } else if d == 1 && out.len() + len <= out.capacity() {
+            // Fill single-byte runs in place and keep the same allocation growth on the push path
+            out.resize(out.len() + len, out[start]);
         } else {
             for i in 0..len {
                 out.push(out[start + i]); // overlapping copy repeats the pattern
@@ -966,6 +969,18 @@ mod tests {
         assert_eq!(crc32(b""), 0);
         assert_eq!(adler32(b""), 1);
         assert_eq!(adler32(&vec![0xff; 100_000]), 0x149a_302c);
+    }
+
+    #[test]
+    fn overlapping_matches() {
+        // Fixed Huffman streams: a literal followed by one length-3 or three length-258 distance-one matches
+        assert_eq!(inflate(&[0x73, 0x04, 0x02, 0], 4).unwrap(), b"AAAA");
+        let run = [0x8b, 0x1a, 0x05, 0xa3, 0x60, 0x14, 0, 0];
+        assert_eq!(inflate(&run, 775).unwrap(), vec![b'Z'; 775]);
+        assert_eq!(inflate(&run, 774), Err(InflateError("output limit exceeded")));
+        assert_eq!(inflate(&[0x03, 0x02, 0], 3), Err(InflateError("distance too far back")));
+        // A distance-two match must keep alternating
+        assert_eq!(inflate(&[0x73, 0x74, 0x1a, 0x85, 0], 260).unwrap(), b"AB".repeat(130));
     }
 
     #[test]
