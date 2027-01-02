@@ -243,6 +243,30 @@ fn a_store_handler_is_shared_only_in_a_match() {
 }
 
 #[test]
+fn foreign_ids_do_not_grant_ownership() {
+    let foe = creep("u2", "Mine", 43, 40, "");
+    let more = [
+        ("constructor", &foe[1..foe.len() - 1]),
+        ("isPrototypeOf", r#""type":"spawn","name":"Rival","x":44,"y":40,"user":"u2","hits":5000,"hitsMax":5000,
+            "store":{"energy":100},"storeCapacityResource":{"energy":300}"#),
+        ("propertyIsEnumerable", r#""type":"constructionSite","x":45,"y":40,"user":"u2","structureType":"road","progress":0,"progressTotal":300"#),
+    ];
+    let bot = r#"
+        module.exports.loop = () => {
+            const mine = Game.creeps.Mine;
+            const rival = Game.rooms.W1N1.find(FIND_HOSTILE_CREEPS).some(c => c.name === 'Mine');
+            const spawn = Object.keys(Game.structures).includes('isPrototypeOf') || !!Game.spawns.Rival;
+            const site = Object.keys(Game.constructionSites).includes('propertyIsEnumerable');
+            console.log('probe', mine.my, mine.pos.x, rival, spawn, site);
+            if (Game.time === 1000) mine.move(RIGHT);
+        };
+    "#;
+    let (off, on) = on_the_world("foreign-ids", bot, &more, 2);
+    assert_eq!(off, ["true 18 true false false", "true 19 true false false"]);
+    assert_eq!(on, off);
+}
+
+#[test]
 fn a_table_read_in_setup_sees_the_whole_room() {
     let lines = probes_both("read", include_str!("fixtures/setup/table_read_in_setup.js"), 8);
     assert!(lines.len() >= 3, "{lines:?}");
