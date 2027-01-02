@@ -685,6 +685,113 @@ mod tests {
     use util::jsstr::JsStr;
     use util::json::Json;
 
+    #[test]
+    fn replay_observer_grants_one_turn_of_vision() {
+        use crate::loki::{import_for_replay, ImportOpts};
+        use crate::processor::{install, process_room, TickCtx};
+
+        let opts = ImportOpts { seed: 7, profile: Profile::Private, now_ms: 1000, nominal_tick_ms: 1000 };
+        let db = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":11,"activeRooms":["W1N1"]}}]},
+            {"name":"users","data":[{"_id":"u","active":1,"cpu":100,"cpuAvailable":1000}]},
+            {"name":"rooms","data":[{"_id":"W1N1","status":"normal"},{"_id":"W2N1","status":"normal"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"},{"room":"W2N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[
+                {"_id":"a","type":"observer","user":"u","room":"W1N1","x":10,"y":10,"hits":500,"hitsMax":500},
+                {"_id":"c","type":"controller","user":"u","room":"W1N1","x":20,"y":20,"level":8,"downgradeTime":90000}]},
+            {"name":"rooms.intents","data":[{"room":"W1N1","users":{"u":{"objects":{"a":{"observeRoom":{"roomName":"W2N1"}}}}}}]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let mut w = import_for_replay(&db, &opts).unwrap();
+        let job = RunJob { user: 0, expected_ms: 0.0, limit: 100.0, tick_limit: 100.0, bucket: 1000.0 };
+        assert_eq!(crate::runner::build_input(&w, &job).visible, [0]);
+        for expected in [&[0, 1][..], &[0][..]] {
+            let mut saved = save_run(&mut w, vec![]);
+            assert_eq!(w.active.take(), [0]);
+            let ctx = TickCtx {
+                time: w.time, vnow: w.clock.at(w.time), seed: w.seed, compat: &w.compat, config: &w.config,
+                meta: &w.meta, terrain: &w.terrain, access: &w.access, users: &w.users, user_ids: &w.user_ids,
+                hooks: &Default::default(), order_override: None,
+            };
+            let intents = saved.buckets.remove(&0).unwrap_or(RoomIntents { users: vec![] });
+            let result = process_room(&ctx, 0, &w.rooms[0], intents);
+            assert_eq!(result.crashed, None);
+            install(&mut w, vec![result]);
+            w.time += 1;
+            assert_eq!(crate::runner::build_input(&w, &job).visible, expected);
+        }
+        let absent = db.replace(r#""roomName":"W2N1""#, r#""roomName":"W5N1""#);
+        assert!(import_for_replay(&absent, &opts).is_ok());
+        for bad in [
+            db.replace(r#""roomName":"W2N1""#, r#""roomName":"W2N""#),
+            db.replace(r#""roomName":"W2N1""#, r#""roomName":"W2N1","extra":true"#),
+            db.replace(r#""type":"observer","user":"u""#, r#""type":"observer","user":"v""#),
+        ] {
+            assert!(import_for_replay(&bad, &opts).is_err_and(|e| e.starts_with("rooms.intents[0]:")));
+        }
+    }
+
+    #[test]
+    fn replay_link_transfers_follow_stored_order() {
+        use crate::loki::{import, import_for_replay, ImportOpts};
+        use crate::processor::{install, process_room, TickCtx};
+
+        let opts = ImportOpts { seed: 7, profile: Profile::Private, now_ms: 1000, nominal_tick_ms: 1000 };
+        let db = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":11,"activeRooms":["W1N1"]}}]},
+            {"name":"users","data":[{"_id":"u"},{"_id":"v"}]},
+            {"name":"rooms","data":[{"_id":"W1N1","status":"normal"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[
+                {"_id":"a","type":"link","user":"u","room":"W1N1","x":10,"y":10,"cooldown":0,"store":{"energy":200},"storeCapacityResource":{"energy":800}},
+                {"_id":"b","type":"link","user":"u","room":"W1N1","x":15,"y":20,"cooldown":0,"store":{"energy":200},"storeCapacityResource":{"energy":800}},
+                {"_id":"c","type":"link","user":"u","room":"W1N1","x":16,"y":12,"cooldown":0,"store":{"energy":700},"storeCapacityResource":{"energy":800}},
+                {"_id":"ctrl","type":"controller","room":"W1N1","x":20,"y":20,"user":"u","level":8,"downgradeTime":20000}]},
+            {"name":"rooms.intents","data":[{"room":"W1N1","users":{"u":{"objects":{QUEUE}}}}]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let a = r#""a":{"transfer":{"id":"c","amount":70,"resourceType":"energy"}}"#;
+        let b = r#""b":{"transfer":{"id":"c","amount":65,"resourceType":"energy"}}"#;
+        // The second send is clipped to the remaining space after the first loss
+        for (queue, expected) in [
+            (format!("{a},{b}"), [130.0, 167.0, 799.0]),
+            (format!("{b},{a}"), [163.0, 135.0, 798.0]),
+            (a.replace(r#""amount":70"#, r#""amount":0"#), [200.0, 200.0, 700.0]),
+        ] {
+            let raw = db.replace("QUEUE", &queue);
+            let (mut ordinary, report) = import(&raw, &opts).unwrap();
+            assert_eq!(report.pending_intents, 1);
+            assert!(save_run(&mut ordinary, vec![]).buckets.is_empty());
+            let mut w = import_for_replay(&raw, &opts).unwrap();
+            let mut saved = save_run(&mut w, vec![]);
+            let ctx = TickCtx {
+                time: w.time, vnow: w.clock.at(w.time), seed: w.seed, compat: &w.compat, config: &w.config,
+                meta: &w.meta, terrain: &w.terrain, access: &w.access, users: &w.users, user_ids: &w.user_ids,
+                hooks: &Default::default(), order_override: None,
+            };
+            let result = process_room(&ctx, 0, &w.rooms[0], saved.buckets.remove(&0).unwrap());
+            assert_eq!(result.crashed, None);
+            install(&mut w, vec![result]);
+            let docs = &w.rooms[0].objects;
+            let energy = |i: usize| docs[i].obj.get(atom!("store")).and_then(Val::as_obj).unwrap().get(atom!("energy")).and_then(Val::as_f64);
+            assert_eq!([energy(0), energy(1), energy(2)], expected.map(Some));
+            // Even a stored zero starts cooldown if the target has space
+            assert_eq!(docs[0].obj.get(atom!("cooldown")), Some(&Val::Num(5.0)));
+            assert!(save_run(&mut w, vec![]).buckets.is_empty());
+        }
+        let raw = db.replace("QUEUE", a);
+        for bad in [
+            raw.replace(r#""id":"c""#, r#""id":"a""#),
+            raw.replace(r#""id":"c""#, r#""id":"ctrl""#),
+            raw.replace(r#""_id":"c","type":"link","user":"u""#, r#""_id":"c","type":"link","user":"v""#),
+            raw.replace(r#""resourceType":"energy""#, r#""resourceType":"H""#),
+            raw.replace(r#""amount":70"#, r#""amount":70.5"#),
+            raw.replace(r#""amount":70"#, r#""amount":801"#),
+            raw.replace(r#""amount":70"#, r#""amount":-1"#),
+            raw.replace(r#""amount":70"#, r#""amount":70,"extra":0"#),
+        ] {
+            assert!(import_for_replay(&bad, &opts).is_err_and(|e| e.starts_with("rooms.intents[0]:")));
+        }
+    }
+
     const CASES: &str = include_str!("../../tests/fixtures/make/cases.ndjson");
     #[test]
     fn replay_merges_queued_moves_once_without_rebilling() {

@@ -460,6 +460,7 @@ fn valid_global_queue(name: &str, value: &Val) -> bool {
 /// Load a trusted offline fixture taken before runners submit their intents.
 /// Accept built-in market and power commands with stored field types.
 /// Treat queued `users.intents` as API submissions. Within each user they precede the runner in file order.
+/// These exclude room commands such as observer requests and transfers between owned links in the same room.
 /// The next global stage consumes them. Saving or exporting before that stage loses the queue.
 /// In active rooms accept one stored directional creep move or tower repair per object.
 /// The next runner save merges fresh commands over them. Saving or forking first drops queued commands.
@@ -546,7 +547,27 @@ fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
                         return Err("expected a repairable structure");
                     }
                 }
-                _ => return Err("expected a creep or tower"),
+                "link" => {
+                    let transfer = commands.get(key("transfer")).and_then(Val::as_obj).filter(|o| o.len() == 3)
+                        .ok_or("expected a stored link transfer")?;
+                    let target = str_of(transfer, "id").filter(|&to| to != id.as_str()).and_then(local_object);
+                    // A fractional request can become zero when the driver stores the intent
+                    if target != Some(("link", Some(user))) || str_of(transfer, "resourceType") != Some(C::RESOURCE_ENERGY)
+                        || !num_of(transfer, "amount").is_some_and(|n| (0.0..=C::LINK_CAPACITY as f64).contains(&n) && n.fract() == 0.0)
+                    {
+                        return Err("expected a stored link transfer");
+                    }
+                }
+                "observer" => {
+                    use crate::processor::intents::terminal::send::is_room_name;
+                    let target = commands.get(key("observeRoom")).and_then(Val::as_obj).filter(|o| o.len() == 1)
+                        .and_then(|o| str_of(o, "roomName"));
+                    // Vanilla stores the name even when the target room is absent
+                    if !target.is_some_and(is_room_name) {
+                        return Err("expected a stored observer target");
+                    }
+                }
+                _ => return Err("unsupported room object type"),
             }
             objects.push((id.as_str().into(), commands.clone()));
         }
