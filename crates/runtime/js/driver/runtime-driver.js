@@ -43,6 +43,11 @@ exports.system = require('@screeps/common/lib/system');
 // vanilla: runtime-driver.js:13 - `Buffer.from(base64, 'base64')`. chitin modules may arrive already decoded
 // (Uint8Array); either way the result is a fresh buffer with the internal Buffer prototype.
 const binaryPrototype = Object.create(Uint8Array.prototype);
+// Memory serialization uses the visible bytes of this view. The bundled buffer also checks its legacy _arr
+binaryPrototype.toJSON = function toJSON() {
+    const data = Array.prototype.slice.call(this._arr || this, 0);
+    return {type: 'Buffer', data};
+};
 // buffer@4.9 slice returns another view on the module's bytes and coerces bounds to signed 32-bit integers
 binaryPrototype.slice = function slice(start, end) {
     const view = this.subarray(~~start, end === undefined ? this.length : ~~end);

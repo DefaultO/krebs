@@ -208,6 +208,23 @@ fn binary_module_slices_share_the_cached_bytes() {
     }
 }
 
+#[test]
+fn binary_module_views_in_memory() {
+    let dir = Dir::new("binary-json");
+    let bot = r#"module.exports.loop = function () {
+        const bytes = require('blob');
+        const part = bytes.slice(1, -1).slice(1, 3);
+        if (Memory.saved) console.log('probe', JSON.stringify(Memory.saved));
+        Memory.saved = [bytes, part, part.subarray()];
+    };"#;
+    std::fs::write(dir.0.join("main.js"), bot).unwrap();
+    std::fs::write(dir.0.join("blob.wasm"), b"\0asm\x01\0\0\0").unwrap();
+    for on in [false, true] {
+        let lines = bench(&dir.0, on, 2, &["--bots", "1", "--world", "2x2", "--bot", "."]);
+        assert_eq!(lines, [r#"[{"type":"Buffer","data":[0,97,115,109,1,0,0,0]},{"type":"Buffer","data":[115,109]},{"0":115,"1":109}]"#]);
+    }
+}
+
 const DUMP: &str = include_str!("fixtures/setup/dump_all.js");
 
 #[test]
