@@ -139,13 +139,15 @@ pub fn build_input(w: &World, job: &RunJob) -> RunInput {
     list(&mut m, user_set.iter().map(|&u| &w.users[u as usize]), |m, u| {
         quote_ascii(m, u.id.as_str());
         m.push(':');
-        let mut projected = Obj::new();
-        for k in [atom!("_id"), atom!("username"), atom!("badge")] {
-            if let Some(v) = u.doc.get(k) {
-                projected.set(k, v.clone());
-            }
-        }
-        write_obj_ascii(m, &projected);
+        m.push('{');
+        let keys = [atom!("_id"), atom!("username"), atom!("badge")];
+        let fields = keys.into_iter().filter_map(|k| Some((k, u.doc.get(k)?)));
+        list(m, fields, |m, (k, v)| {
+            quote_ascii(m, k.as_str());
+            m.push(':');
+            v.write_json(m);
+        });
+        m.push('}');
     });
     m.push_str("},\"transactions\":{\"outgoing\":[");
     list(&mut m, outgoing.iter(), |m, t| m.push_str(t.json()));
@@ -663,6 +665,23 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 100, "only {checked} scenarios");
+    }
+
+    #[test]
+    fn visible_users_keep_only_present_fields_in_runtime_order() {
+        let w = world_from(&Json::parse(r#"{"env":{"gameTime":1000},"collections":{
+            "users":[{"_id":"a","cpu":100},{"badge":{"type":1,"flip":false},"cpu":20,"username":"B\ud83d\ude00","_id":"b"},{"_id":"c","badge":null}],
+            "rooms":[{"_id":"W1N1"}],
+            "rooms.objects":[
+                {"_id":"r","type":"controller","room":"W1N1","user":"a"},
+                {"_id":"x","type":"creep","room":"W1N1","user":"c"},
+                {"_id":"y","type":"creep","room":"W1N1","user":"b"}
+            ]
+        }}"#).unwrap());
+        let input = build_input(&w, &RunJob { user: 0, expected_ms: 0.0, limit: 0.0, tick_limit: 0.0, bucket: 0.0 });
+        let users = Json::parse(r#"{"a":{"_id":"a"},"b":{"_id":"b","username":"B\ud83d\ude00","badge":{"type":1,"flip":false}},"c":{"_id":"c","badge":null}}"#).unwrap();
+        assert!(input.meta.is_ascii());
+        assert_eq!(Json::parse(&input.meta).unwrap().get("users"), Some(&users));
     }
 
     /// The runtime bundle's buffer@4.9 (not node's Buffer, which stops at the first `=`); the data fixture pins
