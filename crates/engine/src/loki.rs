@@ -388,7 +388,8 @@ pub fn import(text: &str, opts: &ImportOpts) -> Result<(World, ImportReport), St
     build(&db, None, opts)
 }
 
-/// A creep can transfer energy to an owned spawn, extension or tower in the same room, with or without a move
+/// A creep can transfer energy to an owned spawn, extension or tower, withdraw from a neutral container
+/// or owned storage, or pick up dropped energy in the same room. Only these actions can accompany a directional move
 ///
 /// Load a trusted offline fixture taken before runners submit their intents.
 /// Treat queued `users.intents` as API submissions. Within each user they precede the runner in file order.
@@ -438,12 +439,13 @@ fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
     }
     let entries = doc.get(key("users")).and_then(Val::as_obj).filter(|o| !o.is_empty()).ok_or("expected users")?;
     let docs = &w.rooms[room as usize].objects;
-    let local_object = |raw: &str| {
+    let local_doc = |raw: &str| {
         let id = Id::new(raw).filter(|id| *id != Id::EMPTY)?;
         let loc = w.index.objects.get(&id).filter(|loc| loc.room == room)?;
         let i = docs.binary_search_by_key(&loc.seq, |d| d.seq).ok()?;
-        (docs[i].id() == id).then_some((docs[i].kind(), loc.owner))
+        (docs[i].id() == id).then_some((&docs[i], loc.owner))
     };
+    let local_object = |raw: &str| local_doc(raw).map(|(doc, owner)| (doc.kind(), owner));
     let mut users = Vec::new();
     for (uid, entry) in entries.iter() {
         let user = Id::new(uid.as_str()).filter(|id| *id != Id::EMPTY)
@@ -457,30 +459,46 @@ fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
             }
             let (kind, _) = local_object(id.as_str()).filter(|(_, owner)| *owner == Some(user)).ok_or("unknown or unowned object")?;
             let commands = value.as_obj().ok_or("expected commands")?;
-            let transfer = commands.get(key("transfer"));
+            let withdraw = commands.get(key("withdraw"));
+            let pickup = commands.get(key("pickup"));
+            let carry = commands.get(key("transfer")).or(withdraw);
+            let energy = carry.is_some() || pickup.is_some();
             let movement = commands.get(key("move"));
-            let pair = kind == "creep" && commands.len() == 2 && transfer.is_some() && movement.is_some();
+            let pair = kind == "creep" && commands.len() == 2 && energy && movement.is_some();
             if commands.len() != 1 && !pair {
-                return Err("expected one command or a creep transfer and move");
+                return Err("expected one command or a creep energy action with a move");
             }
             match kind {
                 "creep" => {
-                    if let Some(transfer) = transfer {
-                        let transfer = transfer.as_obj().filter(|o| o.len() == 3).ok_or("expected a stored energy transfer")?;
-                        let target = str_of(transfer, "id").and_then(local_object).filter(|(_, owner)| *owner == Some(user));
-                        let limit = match target {
-                            Some(("spawn", _)) => C::SPAWN_ENERGY_CAPACITY,
-                            Some(("extension", _)) => C::EXTENSION_ENERGY_CAPACITY.into_iter().max().unwrap(),
-                            Some(("tower", _)) => C::TOWER_CAPACITY,
-                            _ => return Err("expected an owned spawn, extension or tower"),
-                        };
-                        if str_of(transfer, "resourceType") != Some("energy")
-                            || !num_of(transfer, "amount").is_some_and(|n| (1.0..=limit as f64).contains(&n) && n.fract() == 0.0)
+                    if let Some(pickup) = pickup {
+                        let (pile, _) = pickup.as_obj().filter(|o| o.len() == 1).and_then(|o| str_of(o, "id"))
+                            .and_then(local_doc).ok_or("expected a stored pickup")?;
+                        // Drops share type "energy". A missing resourceType defaults to energy
+                        if pile.kind() != "energy" || pile.obj.get(key("user")).is_some()
+                            || pile.obj.get(key("resourceType")).is_some_and(|v| v.as_str() != Some("energy"))
+                            || !num_of(&pile.obj, "energy").is_some_and(|n| n > 0.0 && n.fract() == 0.0)
                         {
-                            return Err("expected a stored energy transfer");
+                            return Err("expected dropped energy");
+                        }
+                    } else if let Some(carry) = carry {
+                        let carry = carry.as_obj().filter(|o| o.len() == 3).ok_or("expected a stored transfer or withdrawal")?;
+                        let (target, owner) = str_of(carry, "id").and_then(local_doc).ok_or("missing energy target")?;
+                        let limit = match (withdraw.is_some(), target.kind()) {
+                            (false, "spawn") if owner == Some(user) => C::SPAWN_ENERGY_CAPACITY,
+                            (false, "extension") if owner == Some(user) => C::EXTENSION_ENERGY_CAPACITY.into_iter().max().unwrap(),
+                            (false, "tower") if owner == Some(user) => C::TOWER_CAPACITY,
+                            (true, "container") if target.obj.get(key("user")).is_none() => C::CONTAINER_CAPACITY,
+                            // XKH2O quadruples CARRY capacity
+                            (true, "storage") if owner == Some(user) => C::MAX_CREEP_SIZE * C::CARRY_CAPACITY * 4,
+                            _ => return Err("unsupported energy target"),
+                        };
+                        if str_of(carry, "resourceType") != Some("energy")
+                            || !num_of(carry, "amount").is_some_and(|n| (1.0..=limit as f64).contains(&n) && n.fract() == 0.0)
+                        {
+                            return Err("expected a stored energy transfer or withdrawal");
                         }
                     }
-                    if pair || transfer.is_none() {
+                    if pair || !energy {
                         let movement = movement.and_then(Val::as_obj).ok_or("expected a move")?;
                         // A sanitized move(direction) stores the missing target as the string "undefined"
                         if movement.len() != 2 || str_of(movement, "id") != Some("undefined")
