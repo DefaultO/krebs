@@ -211,6 +211,45 @@ fn same_with_the_option_on_and_off() {
     assert!(off.iter().any(|l| l.contains("no vision 2: undefined | 1")), "the site with no vision: {:?}", off.iter().find(|l| l.contains("no vision")));
 }
 
+#[test]
+fn rejected_controller_repairs_keep_the_road_target() {
+    let bot = r#"
+        module.exports.loop = () => {
+            const c = Game.creeps.Worker, t = Game.getObjectById('repairTower');
+            const road = Game.getObjectById('damagedRoad'), controller = c.room.controller;
+            if (Game.time === 11) {
+                const a = c.repair(road), b = t.repair(road);
+                const x = c.repair(controller), y = t.repair(controller);
+                console.log('probe', a, b, x, y, controller.destroy(), c.move(x === OK && y === OK ? RIGHT : LEFT));
+            } else {
+                console.log('probe', road.hits, c.store.energy, t.store.energy, c.pos.x);
+            }
+        };
+    "#;
+    let db = r#"{"collections":[
+        {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":11,"activeRooms":["E1N1"]}}]},
+        {"name":"rooms","data":[{"_id":"E1N1","status":"normal","active":true}]},
+        {"name":"rooms.terrain","data":[{"room":"E1N1","terrain":"PLAIN"}]},
+        {"name":"rooms.objects","data":[
+            {"_id":"repairWorker","type":"creep","room":"E1N1","x":19,"y":21,"user":"u1","name":"Worker",
+             "hits":300,"hitsMax":300,"ageTime":1011,"fatigue":0,"body":[{"type":"work","hits":100},{"type":"carry","hits":100},{"type":"move","hits":100}],
+             "store":{"energy":10},"storeCapacity":50,"actionLog":{}},
+            {"_id":"repairTower","type":"tower","room":"E1N1","x":21,"y":20,"user":"u1","hits":3000,"hitsMax":3000,
+             "store":{"energy":500},"storeCapacityResource":{"energy":1000},"actionLog":{}},
+            {"_id":"damagedRoad","type":"road","room":"E1N1","x":20,"y":22,"hits":100,"hitsMax":5000,"nextDecayTime":1011},
+            {"_id":"repairController","type":"controller","room":"E1N1","x":20,"y":20,"user":"u1","level":8,"downgradeTime":200000}]},
+        {"name":"users","data":[{"_id":"u1","username":"Alice","active":1,"cpu":100,"cpuAvailable":1000}]},
+        {"name":"users.code","data":[{"user":"u1","activeWorld":true,"branch":"default","timestamp":1,"modules":{"main":BOT}}]}
+    ]}"#;
+    let input = db.replace("PLAIN", &"0".repeat(2500)).replace("BOT", &util::json::Json::Str(bot.into()).stringify());
+    for on in [false, true] {
+        let dir = Dir::new(&format!("repair-target-{on}"));
+        std::fs::write(dir.0.join("db.json"), &input).unwrap();
+        let lines = bench(&dir.0, on, 2, &["--load", ".", "--meter", "fixed", "--runner-threads", "1"]);
+        assert_eq!(lines, ["0 0 -7 -7 -7 0", "1000 9 490 18"]);
+    }
+}
+
 /// Ids that can sort as array indexes or are short take the tick off the list; the same must come out.
 #[test]
 fn same_on_a_world_with_short_ids() {
