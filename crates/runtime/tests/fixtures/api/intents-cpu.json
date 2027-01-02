@@ -19,7 +19,7 @@
     ],
     "memory": "",
     "modules": {
-     "main": "\nmodule.exports.loop = function () {\n    var c = Game.creeps.Harvester1, s = Game.spawns.Spawn1;\n    console.log('say', c.say('hi'), c.say('again', true));\n    console.log('move', c.move(TOP), c.move(BOTTOM), c.move(LEFT));\n    console.log('drop', c.drop(RESOURCE_ENERGY));\n    console.log('spawn', s.spawnCreep([WORK, MOVE], 'New' + Game.time, {memory: {r: 1}}), s.spawnCreep([MOVE], 'Other'));\n    var r = [];\n    for (var i = 0; i < 21; i++) r.push(Game.notify('n' + i, i));\n    console.log('notify', r.join());\n    console.log('flag', Game.rooms.W1N1.createFlag(10, 10, 'F' + Game.time), Game.rooms.W1N1.createConstructionSite(15, 15, STRUCTURE_ROAD));\n    console.log('market', Game.market.createOrder({type: ORDER_SELL, resourceType: RESOURCE_ENERGY, price: 0.123456, totalAmount: 1000, roomName: 'W1N1'}));\n};"
+     "main": "\nmodule.exports.loop = function () {\n    var c = Game.creeps.Harvester1, s = Game.spawns.Spawn1;\n    console.log('say', c.say('hi'), c.say('again', true));\n    console.log('move', c.move(TOP), c.move(BOTTOM), c.move(LEFT));\n    console.log('drop', c.drop(RESOURCE_ENERGY));\n    console.log('spawn', s.spawnCreep([WORK, MOVE], 'New' + Game.time, {memory: {r: 1}}), s.spawnCreep([MOVE], 'Other'));\n    var r = [];\n    for (var i = 0; i < 21; i++) r.push(Game.notify('n' + i, i));\n    console.log('notify', r.join());\n    console.log('flag', Game.rooms.W1N1.createFlag(10, 10, 'F' + Game.time), Game.rooms.W1N1.createConstructionSite(15, 15, STRUCTURE_ROAD));\n    console.log('history', JSON.stringify(Game.market.getHistory(RESOURCE_ENERGY)));\n    console.log('market', Game.market.createOrder({type: ORDER_SELL, resourceType: RESOURCE_ENERGY, price: 0.123456, totalAmount: 1000, roomName: 'W1N1'}));\n};"
     }
    },
    "expected": {
@@ -508,6 +508,10 @@
       },
       {
        "message": "flag F100 0",
+       "escape": true
+      },
+      {
+       "message": "history {}",
        "escape": true
       },
       {
@@ -1015,6 +1019,10 @@
       },
       {
        "message": "flag F101 0",
+       "escape": true
+      },
+      {
+       "message": "history {}",
        "escape": true
       },
       {

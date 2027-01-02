@@ -20,6 +20,7 @@ module.exports.loop = function () {
     for (var i = 0; i < 21; i++) r.push(Game.notify('n' + i, i));
     console.log('notify', r.join());
     console.log('flag', Game.rooms.W1N1.createFlag(10, 10, 'F' + Game.time), Game.rooms.W1N1.createConstructionSite(15, 15, STRUCTURE_ROAD));
+    console.log('history', JSON.stringify(Game.market.getHistory(RESOURCE_ENERGY)));
     console.log('market', Game.market.createOrder({type: ORDER_SELL, resourceType: RESOURCE_ENERGY, price: 0.123456, totalAmount: 1000, roomName: 'W1N1'}));
 };`),
         ticks: 2,
