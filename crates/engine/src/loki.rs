@@ -452,11 +452,39 @@ fn room_only_terrain(db: &Db, meta: &RoomsMeta) -> bool {
     let Ok(raw) = util::deflate::zlib_decompress(&bytes, limit) else { return false };
     drop(bytes);
     let Ok(text) = std::str::from_utf8(&raw) else { return false };
+    if let Some(matches) = compact_terrain(text, tiles) {
+        return matches;
+    }
     let Ok(Json::Arr(rows)) = Json::parse(text) else { return false };
     rows.len() == n && rows.iter().zip(tiles).all(|(row, (_, tile))| {
         row.get("room").and_then(Json::as_str) == str_of(tile, "room")
             && row.get("terrain").and_then(Json::as_str) == str_of(tile, "terrain")
     })
+}
+
+// The names are canonical and build validated the live tiles as 2500 digits. Compare compact rows
+// without copying the inflated cache into a JSON tree. Leave other spellings and fields to Json::parse
+fn compact_terrain(mut text: &str, tiles: &[(f64, Obj)]) -> Option<bool> {
+    text = text.strip_prefix('[')?.strip_suffix(']')?;
+    for (i, (_, tile)) in tiles.iter().enumerate() {
+        if i != 0 {
+            text = text.strip_prefix(',')?;
+        }
+        let name = str_of(tile, "room")?;
+        let terrain = str_of(tile, "terrain")?;
+        text = text.strip_prefix("{\"room\":\"")?.strip_prefix(name)?.strip_prefix("\",\"terrain\":\"")?;
+        let (cached, rest) = text.split_at_checked(terrain.len())?;
+        text = rest.strip_prefix("\"}").or_else(|| rest.strip_prefix("\",\"type\":\"terrain\"}"))?;
+        if cached != terrain {
+            // A quote or escape here could hide a later duplicate key
+            return cached.bytes().all(|b| b.is_ascii_digit()).then_some(false);
+        }
+    }
+    match text {
+        "" => Some(true),
+        rest if rest.starts_with(',') => Some(false),
+        _ => None,
+    }
 }
 
 fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
@@ -1098,8 +1126,7 @@ mod tests {
     fn replay_keeps_explicit_room_terrain_until_regeneration() {
         let opts = ImportOpts { seed: 1, profile: Profile::Private, now_ms: 1, nominal_tick_ms: 1000 };
         let plain = "0".repeat(2500);
-        let fixture = |name: &str, tiles: &str| {
-            let rows = format!(r#"[{{"room":"{name}","terrain":"{tiles}"}}]"#);
+        let from_rows = |rows: &str| {
             let blob = util::base64::encode(&util::deflate::zlib_compress(rows.as_bytes()));
             r#"{"collections":[
                 {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"terrainData":"BLOB"}}]},
@@ -1107,11 +1134,19 @@ mod tests {
                 {"name":"rooms.terrain","data":[{"room":"E0N6","terrain":"PLAIN"}]}
             ]}"#.replace("PLAIN", &plain).replace("BLOB", &blob)
         };
+        let fixture = |name: &str, tiles: &str| from_rows(&format!(r#"[{{"room":"{name}","terrain":"{tiles}"}}]"#));
         let text = fixture("E0N6", &plain);
         let padded = |w: &World| w.terrain.blob_only("E0N7").is_some();
         assert!(padded(&import(&text, &opts).unwrap().0));
         assert!(padded(&import_for_replay(&fixture("E0N5", &plain), &opts).unwrap()));
         assert!(padded(&import_for_replay(&fixture("E0N6", &"2".repeat(2500)), &opts).unwrap()));
+        let last_good = format!(r#"[{{"room":"E0N6","terrain":"x","terr\u0061in":"\u0030{}"}}]"#, &plain[1..]);
+        let last_bad = format!(r#"[{{"room":"E0N6","terrain":"{plain}","terr\u0061in":"x"}}]"#);
+        assert!(!padded(&import_for_replay(&from_rows(&last_good), &opts).unwrap()));
+        assert!(padded(&import_for_replay(&from_rows(&last_bad), &opts).unwrap()));
+        // An escaped quote at the end of the apparent row can hide another terrain key
+        let quoted = format!(r#"[{{"room":"E0N6","terrain":"{}\"}}","terrain":"{plain}"}}]"#, &plain[1..]);
+        assert_eq!(compact_terrain(&quoted, Db::parse(&text).unwrap().docs("rooms.terrain")), None);
 
         let mut w = import_for_replay(&text, &opts).unwrap();
         assert!(!padded(&w));
