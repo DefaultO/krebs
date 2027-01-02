@@ -413,7 +413,7 @@ impl Stages for Live {
     }
     fn publish(&mut self, w: &World, out: TickOut) {
         let view = w.view();
-        self.published.set(view.clone());
+        self.published.set_tick(view.clone(), &out.saved.visuals);
         let s = out.saved;
         // `memory` = Memory written this tick (the backend re-reads watched `memory/<path>` channels)
         let user_events = s.memory_changed.iter().map(|&user| UserEvent { user, channel: "memory".into(), data: util::json::Json::Null }).collect();

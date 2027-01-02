@@ -443,7 +443,7 @@ fn builtin_subscribe(p: &Published, conn: &Arc<Conn>, channel: &str) {
         let mut hub = p.hub().lock();
         hub.register(channel, conn.id);
         add_once(hub.map_visual.entry(u).or_default(), conn.id);
-        let data = user::map_visual_json(&hub, u);
+        let data = user::map_visual_json(&hub, &p.map_visuals(), &view, u);
         hub.emit(channel, &data);
         return;
     }
@@ -640,6 +640,51 @@ mod tests {
         assert_eq!(watches(&p), 1);
         on_message(&p, &c, &watch("subscribe", &"x".repeat(user::MAX_WATCH_PATH + 1)));
         assert_eq!(watches(&p), 1);
+    }
+
+    #[test]
+    fn map_drawings_follow_publication_before_a_delayed_broadcast() {
+        use crate::{TickReport, fake};
+
+        let p = Published::new(fake::world().view());
+        let mut view = p.get();
+        let old = TickReport {
+            view: view.clone(),
+            processed: Arc::from([]),
+            console: vec![],
+            cpu: vec![],
+            visuals: vec![(fake::ALICE, "map".into(), Arc::from("old"))],
+            user_events: vec![],
+        };
+        let c = signed_in(&p);
+        c.out.drain(Duration::ZERO).unwrap();
+        let channel = format!("mapVisual:{ALICE}");
+        let expect = |drawing| {
+            let events = c.out.drain(Duration::ZERO).unwrap();
+            let [Out::Text(message)] = events.as_slice() else { panic!("missing map event") };
+            assert_eq!(Json::parse(message).unwrap(), Json::Arr(vec![Json::Str(channel.clone()), drawing]));
+        };
+        let mut rng = util::rng::Rng::new(1);
+        p.set_tick(view.clone(), &old.visuals);
+        crate::broadcast::broadcast(&p, &old, None, &mut rng);
+        for drawing in [None, Some(""), Some("new")] {
+            view.time += 1;
+            let mut visuals = vec![(fake::BOB, "map".into(), Arc::from("other")), (fake::ALICE, "W1N1".into(), Arc::from("room"))];
+            if let Some(text) = drawing {
+                visuals.push((fake::ALICE, "map".into(), Arc::from(text)));
+            }
+            p.set_tick(view.clone(), &visuals);
+            p.set(view.clone()); // same-time CLI write
+            let expected = drawing.map_or(Json::Null, |s| Json::Str(s.into()));
+            on_message(&p, &c, &format!("subscribe {channel}"));
+            expect(expected.clone());
+            crate::broadcast::broadcast(&p, &old, None, &mut rng);
+            expect(expected);
+            on_message(&p, &c, &format!("unsubscribe {channel}"));
+        }
+        p.set(old.view);
+        on_message(&p, &c, &format!("subscribe {channel}"));
+        expect(Json::Null);
     }
 
     #[test]
