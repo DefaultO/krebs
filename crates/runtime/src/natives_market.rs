@@ -46,12 +46,16 @@ fn cache() -> Option<Arc<Cache>> {
         if !matches!(field(&doc.obj, "active"), Some(Val::Bool(true))) {
             continue;
         }
-        let rt = match field(&doc.obj, "resourceType") {
-            Some(Val::Str(s)) => s.to_string(),
-            Some(v) => js_key(v),
-            None => "undefined".into(),
+        let rt: &str = match field(&doc.obj, "resourceType") {
+            Some(Val::Str(s)) => s,
+            Some(v) => &js_key(v),
+            None => "undefined",
         };
-        groups.entry(rt.into()).or_default().0.push(i);
+        if let Some((orders, _)) = groups.get_mut(rt) {
+            orders.push(i);
+        } else {
+            groups.insert(rt.into(), (vec![i], OnceLock::new()));
+        }
         groups.get_mut("all").unwrap().0.push(i);
         by_id.insert(doc.id().as_str().into(), i);
     }
@@ -71,6 +75,15 @@ fn js_key(v: &Val) -> String {
     engine::live::to_js_string(&engine::live::from_val(v)).to_string()
 }
 
+// Write borrowed field names and IDs directly when ASCII. Keep the engine escape rules for other keys
+fn quote(out: &mut String, s: &str) {
+    if s.is_ascii() {
+        util::json::write_quoted(out, s);
+    } else {
+        Val::Str(Arc::from(s)).write_json(out);
+    }
+}
+
 /// `obj` minus `_id`, plus `id` when given (appended), as JSON.
 fn doc_json(obj: &Obj, id: Option<&str>) -> String {
     let mut out = String::from("{");
@@ -78,7 +91,7 @@ fn doc_json(obj: &Obj, id: Option<&str>) -> String {
         if out.len() > 1 {
             out.push(',');
         }
-        Val::Str(Arc::from(k.as_str())).write_json(&mut out);
+        quote(&mut out, k.as_str());
         out.push(':');
         v.write_json(&mut out);
     }
@@ -87,7 +100,7 @@ fn doc_json(obj: &Obj, id: Option<&str>) -> String {
             out.push(',');
         }
         out.push_str("\"id\":");
-        Val::Str(Arc::from(id)).write_json(&mut out);
+        quote(&mut out, id);
     }
     out.push('}');
     out
@@ -109,7 +122,7 @@ impl Cache {
                 if out.len() > 1 {
                     out.push(',');
                 }
-                Val::Str(Arc::from(self.market.orders[i].id().as_str())).write_json(&mut out);
+                quote(&mut out, self.market.orders[i].id().as_str());
                 out.push(':');
                 out.push_str(self.order(i));
             }
@@ -196,6 +209,8 @@ mod tests {
         let o = obj(&[("_id", s("abc")), ("type", s("sell")), ("price", Val::Num(1500.0)), ("active", Val::Bool(true)), ("roomName", s("W1N1\u{e9}"))]);
         let bs = char::from(92u8); // a backslash: the text must stay ASCII
         assert_eq!(doc_json(&o, Some("abc")), format!(r#"{{"type":"sell","price":1500,"active":true,"roomName":"W1N1{bs}u00e9","id":"abc"}}"#));
+        let extra = obj(&[("x\n", Val::Null), ("k\u{e9}y", Val::Bool(true))]);
+        assert_eq!(doc_json(&extra, Some("a\"b")), r#"{"x\n":null,"k\u00e9y":true,"id":"a\"b"}"#);
         let _ = Doc::new(1, o);
         assert_eq!(js_key(&Val::Num(1.5)), "1.5");
         assert_eq!(js_key(&Val::Arr(vec![s("H"), Val::Null, Val::Num(2.0)])), "H,,2");
