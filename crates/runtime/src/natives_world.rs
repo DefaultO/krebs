@@ -451,7 +451,7 @@ mod tests {
         let mut iso = v8::Isolate::new(params);
         let limit = iso.get_heap_statistics().heap_size_limit();
         flags.created(&mut iso, limit);
-        let mut ctx = RunCtx::new(&rooms, 0, Vec::new(), 0, 1000, RunMeter::start(crate::Meter::Thread, 0.0), Clock::ThreadCpu);
+        let mut ctx = RunCtx::new(&rooms, 0, Vec::new(), 0, 1000, RunMeter::start(crate::Meter::Thread, Default::default()), Clock::ThreadCpu);
         ctx.flags = Arc::as_ptr(&flags);
         let guard = RunGuard::enter(ctx);
         let blob: Arc<[u8]> = Arc::from(vec![b'x'; 1 << 20]);
@@ -491,7 +491,7 @@ mod tests {
         let natives = crate::natives::player_natives(scope, "shard0", "private", false);
         let global = context.global(scope);
         set(scope, global, "N", natives.into());
-        let _guard = RunGuard::enter(RunCtx::new(&rooms, 0, Vec::new(), 0, 1000, RunMeter::start(crate::Meter::Thread, 0.0), Clock::ThreadCpu));
+        let _guard = RunGuard::enter(RunCtx::new(&rooms, 0, Vec::new(), 0, 1000, RunMeter::start(crate::Meter::Thread, Default::default()), Clock::ThreadCpu));
         f(scope)
     }
 
@@ -601,7 +601,7 @@ mod tests {
             let k = v8::String::new(scope, "runCase").unwrap();
             context.global(scope).get(scope, k.into()).unwrap().try_into().unwrap()
         };
-        let _guard = RunGuard::enter(RunCtx::new(&rooms, 0, Vec::new(), 0, 1000, RunMeter::start(crate::Meter::Thread, 0.0), Clock::ThreadCpu));
+        let _guard = RunGuard::enter(RunCtx::new(&rooms, 0, Vec::new(), 0, 1000, RunMeter::start(crate::Meter::Thread, Default::default()), Clock::ThreadCpu));
 
         let world = |r: &str, x: &str, y: &str| {
             let (rx, ry) = xy(r);

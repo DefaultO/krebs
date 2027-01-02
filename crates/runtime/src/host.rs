@@ -19,7 +19,7 @@
 //! `common/system.js`, `engine/utils.js`, `host/system.js` and the constants; the host defines the global
 //! `objectRoom(id)`, calls `_initSystem(natives)` and then `global.__store(outMessage, userId)`.
 
-use crate::cpu::RunMeter;
+use crate::cpu::{CpuTotal, RunMeter};
 use crate::doc_reuse::DocCache;
 use crate::ext::CodegenHook;
 use crate::marshal::{self, failed};
@@ -223,7 +223,7 @@ pub(crate) struct Vm {
     memory_version: Option<u64>,
     /// The room docs the JS side holds (None once it stopped taking them over).
     docs: Option<DocCache>,
-    cpu_ms: f64,
+    cpu_total: CpuTotal,
     heap_initial: usize,
     pub heap_used: usize,
     /// Physical size of the heap after the last run (used + garbage + free pages).
@@ -374,7 +374,7 @@ fn create_vm(rt: &Runtime, terrain_mb: f64) -> Result<Vm, String> {
         code_version: None,
         memory_version: None,
         docs: Some(DocCache::default()),
-        cpu_ms: 0.0,
+        cpu_total: CpuTotal::default(),
         heap_initial,
         heap_used: 0,
         heap_physical: 0,
@@ -478,7 +478,7 @@ pub(crate) fn run_in(rt: &Runtime, world: &dyn WorldAccess, input: RunInput, vms
         input.visible.clone(),
         input.vnow,
         input.nominal_tick_ms,
-        RunMeter::start(meter, vm.as_ref().map_or(0.0, |v| v.cpu_ms)),
+        RunMeter::start(meter, vm.as_ref().map(|v| v.cpu_total).unwrap_or_default()),
         meter.deadline_clock(),
     );
     ctx.codegen = codegen;
@@ -566,7 +566,7 @@ pub(crate) fn run_in(rt: &Runtime, world: &dyn WorldAccess, input: RunInput, vms
         (player, hard)
     };
     let ctx = guard.finish();
-    vm.cpu_ms = ctx.meter.total_ms();
+    vm.cpu_total = ctx.meter.total();
     vm.last_used = Instant::now();
     if pass_code {
         vm.code_version = Some(code_version);
@@ -607,7 +607,7 @@ pub(crate) fn run_in(rt: &Runtime, world: &dyn WorldAccess, input: RunInput, vms
                 Some(j) => Ok(j),
                 None => {
                     crate::timing::STORE_FALLBACKS.fetch_add(1, Relaxed);
-                    let _guard = RunGuard::enter(RunCtx::new(world, user, ctx.visible.clone(), 0, 0, RunMeter::start(meter, 0.0), meter.deadline_clock()));
+                    let _guard = RunGuard::enter(RunCtx::new(world, user, ctx.visible.clone(), 0, 0, RunMeter::start(meter, Default::default()), meter.deadline_clock()));
                     store(rt, &cap.bytes, &user_id).and_then(|s| Json::parse(&s).map_err(|_| "__store returned invalid JSON".to_string()))
                 }
             };
