@@ -3091,6 +3091,40 @@ pub(crate) mod tests {
         assert!(!quiet.0.contains("[12,5]"), "an owned newbie wall is not on the map: {}", quiet.0);
     }
 
+    // The spawn sees pending move destinations, but a guard must tick first to vacate its old tile
+    #[test]
+    fn birth_uses_exit_occupancy_at_the_spawn_tick() {
+        let f = Fixture::new();
+        let controller = r#"{"_id":"ctrl","type":"controller","room":"W1N1","x":20,"y":20,"user":"u1","level":3,"progress":0,"downgradeTime":100000}"#;
+        let kid = creep("kid", 10, 10, &["carry", "move"], r#"{"energy":0}"#, 50, "")
+            .replace(r#""spawning":false"#, r#""spawning":true"#)
+            .replace(r#","ageTime":2500"#, "");
+        for (from, direction, to, due) in [(11, 3, 12, 1000), (12, 7, 11, 1001)] {
+            let spawn = format!(r#"{{"_id":"s","type":"spawn","name":"Hatch","x":10,"y":10,"room":"W1N1","user":"u1","hits":5000,"hitsMax":5000,"store":{{"energy":300}},"storeCapacityResource":{{"energy":300}},"spawning":{{"name":"kid","needTime":6,"spawnTime":{due},"directions":[3]}}}}"#);
+            let guard = creep("guard", from, 10, &["move"], "{}", 0, "");
+            let step = format!(r#"{{"move":{{"direction":{direction}}}}}"#);
+            for guard_first in [true, false] {
+                let mut docs = [guard.clone(), spawn.clone(), controller.into(), kid.clone()];
+                if !guard_first {
+                    docs.swap(0, 1);
+                }
+                let prev = Arc::new(snapshot(&docs));
+                let r = process_room(&f.ctx(), 0, &prev, intents(&[(U1, &[("guard", &step)])]));
+                assert!(r.crashed.is_none(), "{:?}", r.crashed);
+                assert_eq!(x_of(&r, &prev, "guard"), to as f64);
+                let born = guard_first && to == 12;
+                assert_eq!(x_of(&r, &prev, "kid"), if born { 11.0 } else { 10.0 });
+                let child = obj_of(&doc(&r, "kid").unwrap());
+                assert_eq!(child.get(atom!("spawning")), Some(&Val::Bool(!born)));
+                assert_eq!(child.get(atom!("ageTime")), born.then_some(&Val::Num(2500.0)));
+                let spawn = obj_of(&doc(&r, "s").unwrap());
+                let waiting = obj_of(r#"{"name":"kid","needTime":6,"spawnTime":1001,"directions":[3]}"#);
+                let expected = if born { Val::Null } else { Val::Obj(waiting) };
+                assert_eq!(spawn.get(atom!("spawning")), Some(&expected));
+            }
+        }
+    }
+
     /// A `process_object` hook may change `room_objects` during the prescan: the spawn limit (spawns/tick.js) then
     /// counts what is there, not what the prescan listed. At level 1 only the spawn nearest the controller works, so a
     /// removed `near` counted by mistake would stop `far` from regaining energy.
