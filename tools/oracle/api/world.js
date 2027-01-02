@@ -221,7 +221,12 @@ function blob(w, roomName) {
 
 // §6.12: the host ships binary modules decoded (Uint8Array), text modules as strings
 function decodeBinary(modules) {
-    for (const k in modules) if (modules[k] && typeof modules[k] === 'object') modules[k] = Uint8Array.from(Buffer.from(modules[k].binary, 'base64'));
+    for (const k in modules) if (modules[k] && typeof modules[k] === 'object') {
+        const b = modules[k].binary;
+        // buffer@4.9 base64clean drops even interior padding before decoding (ENV-BINARY-BUFFER)
+        const data = typeof b === 'string' ? b.replace(/[^+/0-9A-Za-z_-]/g, '') : b;
+        modules[k] = Uint8Array.from(Buffer.from(data, 'base64'));
+    }
     return modules;
 }
 
