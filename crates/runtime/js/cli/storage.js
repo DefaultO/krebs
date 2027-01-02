@@ -1168,13 +1168,38 @@ function dbUpdate(collectionName, query, update, params) {
     }
 }
 
+// Write::Replace keeps its _id. A full document can restate that id
+function editsId(i) {
+    return i && i.op === 'update' && Object.keys(i.update || {}).some(op => {
+        const fields = i.update[op];
+        if (!fields || !hasOwnProperty.call(fields, '_id')) return false;
+        if (i.id && typeof i.id === 'object') return true;
+        return (op !== '$set' && op !== '$merge') || typeof fields._id !== 'string' || fields._id !== String(i.id);
+    });
+}
+
 function dbBulk(collectionName, bulk) {
     var collection = open(collectionName), result, writes = [];
+    // The market stores apply a single batch. Loki's unique index changes after each operation
+    const market = Array.isArray(bulk) && bulk.length &&
+        ['market.orders', 'market.stats', 'transactions', 'users.money', 'users.resources'].includes(collectionName);
+    // For unsupported key changes, keep the old lookup and apply inserts last as the stores used to
+    const deferred = market && bulk.some(editsId) ? [] : null;
+    const ids = market && !deferred ? Object.create(null) : null;
+    if (ids) {
+        for (const d of collection.data) {
+            if (d._id != null) ids[d._id] = d;
+        }
+    }
+    const find = id => ids ? ids[id] : collection.by('_id', id);
     try {
     bulk.forEach(i => {
         switch (i.op) {
             case 'update': {
-                result = collection.by('_id', i.id);
+                if (ids && i.id === undefined) {
+                    throw new Error('Trying to update unsynced document. Please save the document first by using insert() or addMany()');
+                }
+                result = find(i.id);
                 if (result) {
                     writes.push({ op: 'replace', id: result._id, doc: result });
                     updateDocument(result, i.update);
@@ -1182,12 +1207,24 @@ function dbBulk(collectionName, bulk) {
                 break;
             }
             case 'insert': {
-                writes.push({ op: 'insert', doc: i.data });
+                if (ids) {
+                    if (i.data === null) throw new TypeError('Object cannot be null');
+                    if (typeof i.data !== 'object') throw new TypeError('Document needs to be an object');
+                    const id = i.data._id;
+                    // The host assigns a fresh id when an insert has no representable engine Id
+                    if (typeof id === 'string' && /^[\x00-\x7f]{1,24}$/.test(id)) {
+                        if (ids[id]) throw new Error('Duplicate key for property _id: ' + id);
+                        ids[id] = i.data;
+                    }
+                }
+                (deferred || writes).push({ op: 'insert', doc: i.data });
                 break;
             }
             case 'remove': {
-                result = collection.by('_id', i.id);
+                if (ids && i.id === undefined) throw new Error('Parameter is not an object');
+                result = find(i.id);
                 if (result) {
+                    if (ids) delete ids[i.id];
                     writes.push({ op: 'remove', id: result._id });
                 }
                 break;
@@ -1195,10 +1232,9 @@ function dbBulk(collectionName, bulk) {
         }
     });
     } finally {
-        commit(collectionName, writes);
+        commit(collectionName, deferred ? writes.concat(deferred) : writes);
     }
 }
-
 function dbFindEx(collectionName, query, opts) {
     recursReplaceNeNull(query);
     var collection = open(collectionName);
