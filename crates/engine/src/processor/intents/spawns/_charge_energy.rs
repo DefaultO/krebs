@@ -10,7 +10,7 @@ use crate::processor::RoomScope;
 fn old_energy_handling(spawn: &O, mut cost: f64, scope: &mut RoomScope) -> Result<bool, Crash> {
     let user = spawn.get(atom!("user"));
     let mut spawns = room_filter(scope, |i| i.eq_str(atom!("type"), "spawn") && loose_eq(&i.get(atom!("user")), &user) && !truthy(&i.get(atom!("off"))));
-    let mut extensions = room_filter(scope, |i| i.eq_str(atom!("type"), "extension") && loose_eq(&i.get(atom!("user")), &user) && !truthy(&i.get(atom!("off"))));
+    let extensions = room_filter(scope, |i| i.eq_str(atom!("type"), "extension") && loose_eq(&i.get(atom!("user")), &user) && !truthy(&i.get(atom!("off"))));
     // `_.sum(list, 'store.energy')`: a property path, so a missing store reads as undefined.
     let energy = |i: &V| Ok(peek(&peek(i, atom!("store")), atom!("energy")));
     let as_v = |list: &[O]| list.iter().map(|o| V::Obj(o.clone())).collect::<Vec<_>>();
@@ -29,8 +29,9 @@ fn old_energy_handling(spawn: &O, mut cost: f64, scope: &mut RoomScope) -> Resul
         return Ok(true);
     }
 
-    stable_sort(&mut extensions, |a, b| comparator_distance(spawn, a, b));
-    for extension in &extensions {
+    let mut ranked: Vec<_> = extensions.iter().map(|e| (cheb(e, spawn), e)).collect();
+    stable_sort(&mut ranked, |a, b| a.0 - b.0);
+    for (_, extension) in ranked {
         if cost <= 0.0 {
             continue;
         }
@@ -91,4 +92,23 @@ pub fn charge_energy(spawn: &O, cost: f64, energy_structures: &V, scope: &mut Ro
     } else {
         new_energy_handling(spawn, cost, energy_structures, scope)
     }
+}
+
+#[test]
+fn extensions_at_equal_range_pay_in_room_order() {
+    use crate::policy::Profile;
+    use crate::processor::intents::_calc_spawns::oracle::with_scope;
+
+    let objects = r#"[
+        {"_id":"s","type":"spawn","user":"u1","x":10,"y":10,"store":{"energy":50}},
+        {"_id":"far","type":"extension","user":"u1","x":10,"y":14,"store":{"energy":50}},
+        {"_id":"z","type":"extension","user":"u1","x":9,"y":9,"store":{"energy":50}},
+        {"_id":"a","type":"extension","user":"u1","x":11,"y":10,"store":{"energy":50}}
+    ]"#;
+    with_scope(Profile::Private, objects, "[]", |scope| {
+        let spawn = scope.room_objects.get("s").unwrap();
+        assert!(charge_energy(&spawn, 100.0, &V::Undef, scope).unwrap());
+        let energy = |id| to_number(&peek(&scope.room_objects.get(id).unwrap().get(atom!("store")), atom!("energy")));
+        assert_eq!(["s", "far", "z", "a"].map(energy), [0.0, 50.0, 0.0, 50.0]);
+    });
 }
