@@ -522,8 +522,9 @@ fn recreate_npc_orders(w: &mut World, cx: &mut CronCtx) -> Result<(), String> {
     };
     let (sell_mineral_amount, sell_energy_amount, buy_mineral_amount, period) = (40.0, 40.0, 20.0, 5000.0);
     let g = cx.g as f64;
-    // {type: 'terminal', user: {$eq: null}}: storage matches null and undefined
-    let terminals = objects(w, |d| d.kind() == "terminal" && matches!(d.obj.get(atom!("user")), None | Some(Val::Null)));
+    // storage/lib/db.js expands $eq: null to $or. Loki visits null first, then missing, in collection order within each branch
+    let mut terminals = objects(w, |d| d.kind() == "terminal" && matches!(d.obj.get(atom!("user")), None | Some(Val::Null)));
+    terminals.sort_by_key(|d| d.obj.get(atom!("user")).is_none());
     for t in terminals {
         let room_name = to_js_string(&field(&t.obj, "room")).to_string();
         cx.unit(&room_name);
