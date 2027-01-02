@@ -1252,6 +1252,12 @@ impl RoomObjects {
         slots
     }
 
+    /// A fixed walk like key_order, without copying the slots when they already run from zero
+    pub(crate) fn snapshot_slots(&self) -> impl Iterator<Item = u32> {
+        let order = (!self.index.is_empty() || !self.removed.is_empty()).then(|| self.key_order());
+        (0..self.map.len()).map(move |s| order.as_ref().map_or(s as u32, |v| v[s]))
+    }
+
     /// `roomObjects[key]` for the key of a `key_order` slot.
     #[inline]
     pub fn at(&self, slot: u32) -> Option<O> {
@@ -1489,6 +1495,30 @@ mod tests {
         assert!(parse_int(&V::str("-0")).is_sign_negative());
         assert!(!truthy(&V::Num(f64::NAN)) && !truthy(&V::str("")) && truthy(&v("[]")));
         assert_eq!(stringify(&V::Undef), "undefined");
+    }
+
+    #[test]
+    fn snapshot_slots_follow_the_original_keys_after_edits() {
+        let mut r = RoomObjects::new();
+        assert_eq!(r.snapshot_slots().next(), None);
+        for k in ["abc", "01", "last"] {
+            r.insert(k.into(), O::new());
+        }
+        let before = r.snapshot_slots();
+        r.remove("abc");
+        r.remove("01");
+        let next = O::new();
+        r.insert("abc".into(), next.clone());
+        let mut slots = before;
+        assert!(r.at(slots.next().unwrap()).unwrap().same(&next));
+        assert!(r.at(slots.next().unwrap()).is_none());
+        assert_eq!(slots.collect::<Vec<_>>(), [2]);
+        assert_eq!(r.snapshot_slots().collect::<Vec<_>>(), [2, 3]);
+        let mut indexed = RoomObjects::new();
+        for k in ["x", "3", "1"] {
+            indexed.insert(k.into(), O::new());
+        }
+        assert_eq!(indexed.snapshot_slots().collect::<Vec<_>>(), [2, 1, 0]);
     }
 
     #[test]

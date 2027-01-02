@@ -765,7 +765,7 @@ fn run_steps(scope: &mut RoomScope, intents: RoomIntents, ticks: &[(&str, TickFn
     let inserts_at_prescan = scope.room_objects.inserts();
     scope.prescan_version = scope.room_objects.version();
     let mut energy_slots = Vec::new();
-    for slot in scope.room_objects.key_order() {
+    for slot in scope.room_objects.snapshot_slots() {
         let Some(object) = scope.room_objects.at(slot) else { continue };
         if matches!(prescan(scope, &object, &game_time, &mut activate, &mut room_nukes), K::Spawn | K::Extension) {
             energy_slots.push(slot);
@@ -887,7 +887,7 @@ fn run_steps(scope: &mut RoomScope, intents: RoomIntents, ticks: &[(&str, TickFn
     let kinds: Vec<K> = ticks.iter().map(|(t, _)| K::named(t)).collect();
     let quiet_ok = std::ptr::eq(ticks.as_ptr(), OBJECT_TICKS.as_ptr()) && !ctx.config.history && ctx.hooks.object_ticks.is_empty() && ctx.hooks.post_object.is_empty();
     let mut quiet = Quiet { time: scope.game_time as f64, level: V::Undef, wall_hits_max: 0.0, rampart_hits_max: 0.0 };
-    for slot in scope.room_objects.key_order() {
+    for slot in scope.room_objects.snapshot_slots() {
         if quiet_ok {
             if let Some(object) = scope.room_objects.peek(slot) {
                 if quiet_tick(object, &mut quiet, &mut scope.map_view, scope.room_controller.as_ref()) {
