@@ -390,7 +390,7 @@ pub fn import(text: &str, opts: &ImportOpts) -> Result<(World, ImportReport), St
 
 /// Load a trusted offline fixture taken before runners submit their intents.
 /// Treat queued `users.intents` as API submissions. Within each user they precede the runner in file order.
-/// These global commands are separate from room actions such as transfers between owned links in the same room.
+/// These exclude room commands such as observer requests and transfers between owned links in the same room.
 /// The next global stage consumes them. Saving or exporting before that stage loses the queue.
 /// In active rooms accept one stored directional creep move or tower repair per object.
 /// The next runner save merges fresh commands over them. Saving or forking first drops queued commands.
@@ -488,7 +488,16 @@ fn replay_room(w: &mut World, doc: &Obj) -> Result<(), &'static str> {
                         return Err("expected a stored link transfer");
                     }
                 }
-                _ => return Err("expected a creep, tower or link"),
+                "observer" => {
+                    use crate::processor::intents::terminal::send::is_room_name;
+                    let target = commands.get(key("observeRoom")).and_then(Val::as_obj).filter(|o| o.len() == 1)
+                        .and_then(|o| str_of(o, "roomName"));
+                    // Vanilla stores the name even when the target room is absent
+                    if !target.is_some_and(is_room_name) {
+                        return Err("expected a stored observer target");
+                    }
+                }
+                _ => return Err("unsupported room object type"),
             }
             objects.push((id.as_str().into(), commands.clone()));
         }

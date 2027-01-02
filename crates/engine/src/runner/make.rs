@@ -654,6 +654,51 @@ mod tests {
     use util::json::Json;
 
     #[test]
+    fn replay_observer_grants_one_turn_of_vision() {
+        use crate::loki::{import_for_replay, ImportOpts};
+        use crate::processor::{install, process_room, TickCtx};
+
+        let opts = ImportOpts { seed: 7, profile: Profile::Private, now_ms: 1000, nominal_tick_ms: 1000 };
+        let db = r#"{"collections":[
+            {"name":"env","data":[{"$loki":1,"databaseVersion":9,"data":{"gameTime":11,"activeRooms":["W1N1"]}}]},
+            {"name":"users","data":[{"_id":"u","active":1,"cpu":100,"cpuAvailable":1000}]},
+            {"name":"rooms","data":[{"_id":"W1N1","status":"normal"},{"_id":"W2N1","status":"normal"}]},
+            {"name":"rooms.terrain","data":[{"room":"W1N1","terrain":"PLAIN"},{"room":"W2N1","terrain":"PLAIN"}]},
+            {"name":"rooms.objects","data":[
+                {"_id":"a","type":"observer","user":"u","room":"W1N1","x":10,"y":10,"hits":500,"hitsMax":500},
+                {"_id":"c","type":"controller","user":"u","room":"W1N1","x":20,"y":20,"level":8,"downgradeTime":90000}]},
+            {"name":"rooms.intents","data":[{"room":"W1N1","users":{"u":{"objects":{"a":{"observeRoom":{"roomName":"W2N1"}}}}}}]}
+        ]}"#.replace("PLAIN", &"0".repeat(2500));
+        let mut w = import_for_replay(&db, &opts).unwrap();
+        let job = RunJob { user: 0, expected_ms: 0.0, limit: 100.0, tick_limit: 100.0, bucket: 1000.0 };
+        assert_eq!(crate::runner::build_input(&w, &job).visible, [0]);
+        for expected in [&[0, 1][..], &[0][..]] {
+            let mut saved = save_run(&mut w, vec![]);
+            assert_eq!(w.active.take(), [0]);
+            let ctx = TickCtx {
+                time: w.time, vnow: w.clock.at(w.time), seed: w.seed, compat: &w.compat, config: &w.config,
+                meta: &w.meta, terrain: &w.terrain, access: &w.access, users: &w.users, user_ids: &w.user_ids,
+                hooks: &Default::default(), order_override: None,
+            };
+            let intents = saved.buckets.remove(&0).unwrap_or(RoomIntents { users: vec![] });
+            let result = process_room(&ctx, 0, &w.rooms[0], intents);
+            assert_eq!(result.crashed, None);
+            install(&mut w, vec![result]);
+            w.time += 1;
+            assert_eq!(crate::runner::build_input(&w, &job).visible, expected);
+        }
+        let absent = db.replace(r#""roomName":"W2N1""#, r#""roomName":"W5N1""#);
+        assert!(import_for_replay(&absent, &opts).is_ok());
+        for bad in [
+            db.replace(r#""roomName":"W2N1""#, r#""roomName":"W2N""#),
+            db.replace(r#""roomName":"W2N1""#, r#""roomName":"W2N1","extra":true"#),
+            db.replace(r#""type":"observer","user":"u""#, r#""type":"observer","user":"v""#),
+        ] {
+            assert!(import_for_replay(&bad, &opts).is_err_and(|e| e.starts_with("rooms.intents[0]:")));
+        }
+    }
+
+    #[test]
     fn replay_link_transfers_follow_stored_order() {
         use crate::loki::{import, import_for_replay, ImportOpts};
         use crate::processor::{install, process_room, TickCtx};
