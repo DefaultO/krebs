@@ -91,15 +91,23 @@ pub(crate) fn watch_memory(hub: &mut HubState, u: UserIdx, path: &str, conn: u64
 }
 
 /// The `mapVisual:<id>` payload: the user's map visual of the last tick, or null.
-pub(crate) fn map_visual_json(hub: &HubState, u: UserIdx) -> String {
-    match hub.visuals.get(&(u, "map".into())) {
+pub(crate) fn map_visual_json(hub: &HubState, maps: &crate::MapVisuals, view: &WorldView, u: UserIdx) -> String {
+    let visual = match maps {
+        crate::MapVisuals::Tick(maps) => {
+            let end = maps.partition_point(|(owner, _, _)| *owner <= u);
+            maps[..end].last().filter(|(owner, id, _)| *owner == u && *id == view.users[u as usize].id).map(|(_, _, data)| data)
+        }
+        crate::MapVisuals::Report => hub.visuals.get(&(u, "map".into())),
+        crate::MapVisuals::Empty => None,
+    };
+    match visual {
         Some(v) => Json::Str(v.to_string()).stringify(),
         None => "null".into(),
     }
 }
 
 /// Throttled `roomsDone` part of user.js: memory watches (at most 50 paths per user), resources, map visuals.
-pub(crate) fn broadcast(hub: &mut HubState, view: &WorldView) {
+pub(crate) fn broadcast(hub: &mut HubState, view: &WorldView, p: &crate::Published) {
     let mut memory = std::mem::take(&mut hub.memory);
     for (&u, watches) in memory.iter_mut() {
         let Some(st) = view.users.get(u as usize) else { continue };
@@ -146,9 +154,15 @@ pub(crate) fn broadcast(hub: &mut HubState, view: &WorldView) {
         }
     }
 
+    hub.map_visual.retain(|_, conns| !conns.is_empty());
+    if hub.map_visual.is_empty() {
+        return;
+    }
+    // An older report may have been taken before a newer subscription
+    let maps = p.map_visuals();
     for (&u, conns) in &hub.map_visual {
         let Some(st) = view.users.get(u as usize) else { continue };
-        let data = map_visual_json(hub, u);
+        let data = map_visual_json(hub, &maps, view, u);
         let channel = format!("mapVisual:{}", st.id);
         for c in conns.iter().filter_map(|c| hub.conns.get(c)) {
             c.write_event(&channel, &data);

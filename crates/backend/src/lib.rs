@@ -61,11 +61,21 @@ pub struct ApiCtx {
     pub user: Option<UserIdx>,
 }
 
+type MapDrawing = (UserIdx, Id, Arc<str>);
+
+#[derive(Clone)]
+enum MapVisuals {
+    // Callers that publish a view and report separately use the last broadcast
+    Report,
+    Empty,
+    Tick(Arc<[MapDrawing]>),
+}
+
 /// The latest published `WorldView` (set in P6), plus the socket subscription hub (handlers publish
 /// `user:<id>/code`-style events through it).
 pub struct Published {
-    /// The view and how many views were published so far.
-    view: Mutex<(WorldView, u64)>,
+    /// The view, publication count and map drawings for gameTime - 1
+    view: Mutex<(WorldView, u64, MapVisuals)>,
     changed: Condvar,
     hub: socket::server::Hub,
     /// `BackendConfig::steam`, set by `start` (handlers only see `ApiCtx`).
@@ -80,7 +90,7 @@ pub struct Published {
 
 impl Published {
     pub fn new(view: WorldView) -> Published {
-        Published { view: Mutex::new((view, 0)), changed: Condvar::new(), hub: Default::default(), steam: Default::default(), mods: Default::default(), ticks: Default::default(), online: Default::default() }
+        Published { view: Mutex::new((view, 0, MapVisuals::Report)), changed: Condvar::new(), hub: Default::default(), steam: Default::default(), mods: Default::default(), ticks: Default::default(), online: Default::default() }
     }
     /// `env.set('userOnline:'+id, Date.now())` (authlib.checkToken, socket auth).
     pub(crate) fn stamp_online(&self, u: UserIdx) {
@@ -116,9 +126,42 @@ impl Published {
         self.view.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
     }
     pub fn set(&self, v: WorldView) {
+        self.replace(v, None);
+    }
+    /// Publish map drawings with the world before the throttled broadcast
+    /// After the first call, use this for every tick and set for CLI writes
+    pub fn set_tick(&self, v: WorldView, visuals: &[(UserIdx, Box<str>, Arc<str>)]) {
+        let mut maps = Vec::new();
+        for (u, room, data) in visuals {
+            if room.as_ref() != "map" {
+                continue;
+            }
+            if let Some(user) = v.users.get(*u as usize) {
+                maps.push((*u, user.id, data.clone()));
+            }
+        }
+        // Stable order lets the lookup use the last drawing for duplicate keys
+        maps.sort_by_key(|(u, _, _)| *u);
+        let maps = if maps.is_empty() { MapVisuals::Empty } else { MapVisuals::Tick(maps.into()) };
+        self.replace(v, Some(maps));
+    }
+    fn replace(&self, v: WorldView, tick: Option<MapVisuals>) {
         let mut g = self.view.lock().unwrap_or_else(|e| e.into_inner());
-        *g = (v, g.1 + 1);
+        // Only a same-time CLI write preserves the published drawings
+        let maps = match tick {
+            Some(maps) => maps,
+            None if g.0.time == v.time => g.2.clone(),
+            None if matches!(g.2, MapVisuals::Report) => MapVisuals::Report,
+            None => MapVisuals::Empty,
+        };
+        let version = g.1 + 1;
+        let old = std::mem::replace(&mut *g, (v, version, maps));
         self.changed.notify_all();
+        drop(g);
+        drop(old);
+    }
+    fn map_visuals(&self) -> MapVisuals {
+        self.view.lock().unwrap_or_else(|e| e.into_inner()).2.clone()
     }
     /// Blocks until a view with `time > t` is published.
     pub fn wait_after(&self, t: u64) -> WorldView {

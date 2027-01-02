@@ -111,7 +111,7 @@ pub(crate) fn broadcast(p: &Published, r: &TickReport, prev: Option<&WorldView>,
     hub.maps.retain(|_, v| !v.is_empty());
     rooms::broadcast(&mut hub, view, rng);
     map::broadcast(&hub, view, prev);
-    user::broadcast(&mut hub, view);
+    user::broadcast(&mut hub, view, p);
     crate::socket::server::push_mod_channels(p, &hub, view);
 }
 
